@@ -13,6 +13,8 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import rl "../vendor/skald"
+import sdl3 "vendor:sdl3"
+import "core:time"
 
 // Msg_Kind tags what update should do. Msg is a struct rather than an
 // enum so list rows can carry their index (`row`) without a side channel.
@@ -41,6 +43,7 @@ Msg_Kind :: enum u8 {
 	Toggle_Inspector,
 	Toggle_Sidebar,
 	Inspector_Query,
+	Tag_Row_Click,
 	Set_Inspector_Tab,
 	Handle_Drop,
 	Noop,
@@ -364,6 +367,30 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 
 
 
+	case .Tag_Row_Click:
+		// A row press is a Msg, so double-click detection lives here where
+		// the state and the clock are both available. Deferred row builders
+		// cannot trust the input's click-count snapshot.
+		now_ms := time.tick_now()._nsec / 1_000_000
+		if m.row >= 0 && m.row < len(ns.inspector.rows) {
+			if is_double_click(i64(ns.inspector.tag_last_row), ns.inspector.tag_last_ms,
+				i64(m.row), now_ms) {
+				r := ns.inspector.rows[m.row]
+				c := strings.clone_to_cstring(tag_copy_text(r), context.temp_allocator)
+				_ = sdl3.SetClipboardText(c)
+				if ns.inspector.toast != "" do delete(ns.inspector.toast)
+				ns.inspector.toast = fmt.aprintf("已复制 %s", r.keyword)
+				ns.inspector.tag_last_row = -1
+			} else {
+				ns.inspector.tag_last_row = m.row
+				if ns.inspector.toast != "" {
+					delete(ns.inspector.toast)
+					ns.inspector.toast = ""
+				}
+			}
+			ns.inspector.tag_last_ms = now_ms
+		}
+
 	case .Inspector_Query:
 		if queued_query != "" || s.inspector.query != "" {
 			q := queued_query
@@ -406,12 +433,6 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	if ns.inspector_needs_refresh && ns.inspector.open && ns.frame != nil {
 		ns.inspector_needs_refresh = false
 		inspector_load_for(&ns, ns.frame.key.file)
-	}
-
-	if pending_toast != "" {
-		set_status(&ns, pending_toast)
-		delete(pending_toast)
-		pending_toast = ""
 	}
 
 	if p, ok := take_dropped(); ok {

@@ -272,3 +272,54 @@ inspector_query_filters_rows :: proc(t: ^testing.T) {
 // they must not interleave with each other.
 @(private)
 update_calling_tests: sync.Mutex
+
+// ---------------------------------------------------------------------------
+// Tag query forms and double-click timing.
+
+@(test)
+tag_query_accepts_dicom_forms :: proc(t: ^testing.T) {
+	r := Tag_Row{tag = 0x00080021, vr = "DA", keyword = "SeriesDate", value = "20260830"}
+	for q in ([]string{"0008", "x00080021", "00080021", "0021", "0008,0021", "X0008,0021", "(0008,0021)"}) {
+		testing.expectf(t, tag_query_matches(r, q), "query %q should match tag 0008,0021", q)
+	}
+	// Text search still works on keyword and value.
+	testing.expect(t, tag_query_matches(r, "series"))
+	testing.expect(t, tag_query_matches(r, "20260830"))
+	// Non-hex words and unrelated hex do not match a tag.
+	testing.expect(t, !tag_query_matches(r, "window"))
+	testing.expect(t, !tag_query_matches(r, "ffff"))
+	testing.expect(t, !tag_query_matches(r, "0009"))
+}
+
+@(test)
+tag_double_click_window :: proc(t: ^testing.T) {
+	// Same row inside 500 ms = double click.
+	testing.expect(t, is_double_click(7, 1000, 7, 1300))
+	testing.expect(t, is_double_click(7, 1000, 7, 1400))
+	// Too slow, or a different row, is a fresh single click.
+	testing.expect(t, !is_double_click(7, 1000, 7, 1600))
+	testing.expect(t, !is_double_click(7, 1000, 8, 1100))
+	testing.expect(t, !is_double_click(-1, 0, 7, 100))
+}
+
+@(test)
+tag_double_click_sets_toast_and_clipboard :: proc(t: ^testing.T) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
+
+	s: App_State
+	s.inspector.open = true
+	s.inspector.rows = make([]Tag_Row, 1)
+	s.inspector.rows[0] = Tag_Row{
+		tag = 0x00080005, vr = "CS", keyword = "SpecificCharacterSet",
+		value = "ISO_IR 192",
+	}
+	defer inspector_free_rows(&s)
+
+	// One press alone is not a copy; the second one within the window is.
+	s2, _ := update(s, Msg{kind = .Tag_Row_Click, row = 0})
+	testing.expect_value(t, s2.inspector.toast, "")
+
+	s3, _ := update(s2, Msg{kind = .Tag_Row_Click, row = 0})
+	testing.expect_value(t, s3.inspector.toast, "已复制 SpecificCharacterSet")
+}

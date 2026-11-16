@@ -76,22 +76,62 @@ extract_tag_rows :: proc(doc: ^d.Document, allocator := context.allocator) -> []
 
 // filter_tag_rows returns the indices whose tag hex, keyword, or value
 // contains `query` (case-insensitive). An empty query matches all.
+// tag_hex_query normalizes a tag search like "x00080021", "0008,0021",
+// "(0008,0021)" or just a group/element fragment into contiguous lowercase
+// hex. `ok` is false for anything that is not a pure hex expression (so a
+// keyword like "window" never accidentally matches hex digits).
+@(private)
+tag_hex_query :: proc(query: string) -> (hex: string, ok: bool) {
+	buf: [dynamic]u8
+	runes := 0
+	for c in query {
+		switch c {
+		case 'x', 'X', '(', ')', ',', ' ', '\t':
+			// separators / conventional prefix
+		case '0'..='9', 'a'..='f', 'A'..='F':
+			append(&buf, u8(c))
+			runes += 1
+		case:
+			return "", false
+		}
+	}
+	if runes < 2 do return "", false
+	return strings.to_lower(string(buf[:]), context.temp_allocator), true
+}
+
+// tag_query_matches covers the DICOM tag spellings readers actually type:
+// a group ("0008"), an element ("0021"), the concatenated form
+// ("00080021"), an x-prefixed form ("x00080021"), the comma form
+// ("0008,0021"), plus the usual keyword/value substring search.
+tag_query_matches :: proc(r: Tag_Row, query: string) -> bool {
+	q := strings.to_lower(query, context.temp_allocator)
+	if q == "" do return true
+
+	hex_q, hex_ok := tag_hex_query(query)
+	if hex_ok {
+		// 8 contiguous hex digits: contains() also matches a group
+		// ("0008") or element ("0021") anywhere in it.
+		tag_hex := strings.to_lower(
+			fmt.tprintf("%04X%04X", u16(r.tag >> 16), u16(r.tag & 0xFFFF)),
+			context.temp_allocator)
+		if strings.contains(tag_hex, hex_q) do return true
+	}
+
+	return strings.contains(strings.to_lower(r.keyword, context.temp_allocator), q) ||
+		strings.contains(strings.to_lower(r.value, context.temp_allocator), q)
+}
+
+// is_double_click is pure so the timing window is unit-tested; update
+// feeds it millisecond timestamps from the frame clock.
+is_double_click :: proc(last_row, last_ms, row, now_ms: i64) -> bool {
+	return last_row == row && row >= 0 && now_ms - last_ms < 500
+}
+
 filter_tag_rows :: proc(rows: []Tag_Row, query: string, allocator := context.allocator) -> []int {
 	out := make([]int, len(rows), allocator)
 	n := 0
-	q := strings.to_lower(query, context.temp_allocator)
-	if q == "" {
-		for i in 0 ..< len(rows) {
-			out[n] = i
-			n += 1
-		}
-		return out[:n]
-	}
 	for r, i in rows {
-		tag_hex := fmt.tprintf("%04X,%04X", u16(r.tag >> 16), u16(r.tag & 0xFFFF))
-		if strings.contains(strings.to_lower(tag_hex, context.temp_allocator), q) ||
-		   strings.contains(strings.to_lower(r.keyword, context.temp_allocator), q) ||
-		   strings.contains(strings.to_lower(r.value, context.temp_allocator), q) {
+		if tag_query_matches(r, query) {
 			out[n] = i
 			n += 1
 		}
@@ -196,6 +236,10 @@ Inspector_State :: struct {
 	scroll:   int,
 	diag:     Diagnostic,
 	has_diag: bool,
+	// toast is the "已复制 ..." confirmation from a tag-row double click.
+	toast:      string, // owned
+	tag_last_row: int,  // last clicked row index, for double-click timing
+	tag_last_ms:  i64,
 }
 
 @(private)
@@ -318,27 +362,13 @@ paint_divider :: proc(payload: ^Divider_Payload, painter: rl.Canvas_Painter) {
 
 // INSPECTOR_INSET_X is the shared left inset of the tab strip, the tag
 // rows and the search box, so their first columns line up.
-INSPECTOR_INSET_X :: 10
+INSPECTOR_INSET_X :: 4
 
 // tag_copy_text is what a copied tag row looks like on the clipboard.
 tag_copy_text :: proc(r: Tag_Row) -> string {
 	return fmt.tprintf("(%04X,%04X)  %s  %s = %s",
 		u16(r.tag >> 16), u16(r.tag & 0xFFFF), r.vr, r.keyword, r.value)
 }
-
-// copy_tag_row puts one row on the system clipboard. Called from the row
-// builder, which cannot reach state, so the toast text is parked for
-// update to pick up.
-copy_tag_row :: proc(r: Tag_Row) {
-	text := tag_copy_text(r)
-	c := strings.clone_to_cstring(text, context.temp_allocator)
-	_ = sdl3.SetClipboardText(c)
-	if pending_toast != "" do delete(pending_toast)
-	pending_toast = strings.clone(fmt.tprintf("已复制 %s", r.keyword))
-}
-
-@(private)
-pending_toast: string
 
 // inspector_apply_query stores the search text (owned) and rebuilds the
 // filtered index over the current rows.
@@ -403,13 +433,23 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 				border = th.color.border,
 				clear_button = true,
 			)),
+			rl.spacer(scl(INSPECTOR_INSET_X)),
 			width = 0,
 			height = scl(30),
 			cross_align = .Center,
 			spacing = scl(6),
 		)
+		toast_view := rl.spacer(scl(0))
+		if s.inspector.toast != "" {
+			toast_view = rl.row(
+				rl.spacer(scl(INSPECTOR_INSET_X)),
+				rl.text(s.inspector.toast, th.color.success, th.font.size_xs),
+				width = 0, height = scl(20), cross_align = .Center,
+			)
+		}
 		body = rl.col(
 			search,
+			toast_view,
 			rl.flex(1, rl.virtual_list(ctx, snap, len(snap.filtered), scl(24), {300, 0},
 				inspector_row_view,
 				proc(st: ^Inspector_Snapshot, i: int) -> u64 { return u64(i) },
@@ -448,7 +488,7 @@ inspector_tabs :: proc(ctx: ^rl.Ctx(Msg), active: Inspector_Tab) -> rl.View {
 			rl.text(label, c, t.font.size_xs),
 			width = 0,
 			height = 24,
-			padding = 8,
+			padding = 4,
 			bg = active ? t.color.surface : t.color.bg,
 			cross_align = .Center,
 		)
@@ -533,14 +573,11 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 		cross_align = .Center,
 	)
 
-	// Double-click copies the row as text. The clickable registers the
-	// hover rect single clicks need but does nothing itself (Noop only
-	// wakes update, which is where the parked toast is shown).
-	if rl.widget_hovered(ctx, row_id) && ctx.input.mouse_pressed[.Left] &&
-	   ctx.input.mouse_click_count[.Left] >= 2 {
-		copy_tag_row(r)
-	}
-	return rl.clickable(ctx, row, Msg{kind = .Noop}, id = row_id, focusable = false)
+	// Every press reaches update as a Msg (deferred row builders cannot
+	// reliably read the input's click-count snapshot); update turns two
+	// presses on the same row within 500 ms into a copy.
+	return rl.clickable(ctx, row, Msg{kind = .Tag_Row_Click, row = idx},
+		id = row_id, focusable = false)
 }
 
 @(private)
