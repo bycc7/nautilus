@@ -107,6 +107,9 @@ state_destroy :: proc(s: ^App_State) {
 	}
 	inspector_free_rows(s)
 	if s.inspector.query != "" do delete(s.inspector.query)
+	for i in 0 ..< MAX_VIEWPORTS {
+		annotations_destroy(&s.viewports[i].annotations)
+	}
 }
 
 @(private)
@@ -277,10 +280,20 @@ apply_viewport_delta :: proc(s: ^App_State, d: Viewport_Delta) -> bool {
 	if d.zoomed {
 		vp.zoom = d.zoom
 	}
+	// A committed drawing joins the viewport's list; it must not replace
+	// the previous one. This is what makes several measurements coexist.
+	if d.completed {
+		annotations_add(&vp.annotations, d.annotation)
+	}
 	// Measurement/angle overlays live on the viewport: the painter works on
 	// a per-frame copy and folds its edits here.
-	vp.measure = d.measure
-	vp.angle = d.angle
+	if d.clear_in_progress {
+		vp.measure = {}
+		vp.angle = {}
+	} else {
+		vp.measure = d.measure
+		vp.angle = d.angle
+	}
 	return true
 }
 
@@ -450,6 +463,8 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		if vp := vp_active(&ns); vp != nil {
 			vp.measure = {}
 			vp.angle = {}
+			// Esc wipes every accumulated drawing, not only the newest.
+			clear(&vp.annotations)
 		}
 
 	case .Cine_Faster:

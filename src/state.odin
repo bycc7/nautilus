@@ -51,8 +51,13 @@ Viewport_Window :: struct {
 	pan_origin:     [2]f32,
 	pan_from:       [2]f32,
 
-	// Measurement overlay (image-space endpoints, honest units).
+	// Measurement overlay (image-space endpoints, honest units). This is
+	// the drawing in progress; finished ones move to `annotations`.
 	measure: Measurement,
+
+	// Finished drawings, kept so each new one adds to the picture instead
+	// of erasing the last.
+	annotations: [dynamic]Annotation,
 
 	// Three-click angle tool (Ctrl+Shift+Left).
 	angle: Angle_State,

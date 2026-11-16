@@ -173,3 +173,113 @@ angle_guide_without_hover_draws_only_placed_rays :: proc(t: ^testing.T) {
 	testing.expect(t, !g.show_second)
 	testing.expect(t, !g.show_deg)
 }
+
+// ---------------------------------------------------------------------------
+// Annotations accumulate: a finished drawing stays on screen when the next
+// one starts, instead of being overwritten.
+
+@(test)
+length_annotations_accumulate :: proc(t: ^testing.T) {
+	s: App_State
+	// First drawing completes.
+	d1 := Viewport_Delta{
+		active = true, vp = 0,
+		completed = true,
+		annotation = Annotation{
+			kind = .Length,
+			from = {10, 10}, to = {60, 10},
+			value = 50, unit = "mm",
+		},
+	}
+	testing.expect(t, apply_viewport_delta(&s, d1))
+	// Second drawing completes; the first must survive.
+	d2 := Viewport_Delta{
+		active = true, vp = 0,
+		completed = true,
+		annotation = Annotation{
+			kind = .Length,
+			from = {0, 0}, to = {0, 30},
+			value = 30, unit = "mm",
+		},
+	}
+	testing.expect(t, apply_viewport_delta(&s, d2))
+
+	testing.expect_value(t, len(s.viewports[0].annotations), 2)
+	testing.expect_value(t, s.viewports[0].annotations[0].value, 50.0)
+	testing.expect_value(t, s.viewports[0].annotations[1].value, 30.0)
+	testing.expect_value(t, s.viewports[0].annotations[0].from, [2]f64{10, 10})
+	annotations_destroy(&s.viewports[0].annotations)
+}
+
+@(test)
+length_and_angle_annotations_coexist :: proc(t: ^testing.T) {
+	s: App_State
+	apply_viewport_delta(&s, Viewport_Delta{
+		active = true, vp = 0, completed = true,
+		annotation = Annotation{kind = .Length, value = 12, unit = "mm"},
+	})
+	apply_viewport_delta(&s, Viewport_Delta{
+		active = true, vp = 0, completed = true,
+		annotation = Annotation{
+			kind = .Angle, a = {10, 0}, b = {0, 0}, c = {0, 10}, deg = 90,
+		},
+	})
+	testing.expect_value(t, len(s.viewports[0].annotations), 2)
+	testing.expect_value(t, s.viewports[0].annotations[0].kind, Annotation_Kind.Length)
+	testing.expect_value(t, s.viewports[0].annotations[1].kind, Annotation_Kind.Angle)
+	testing.expect_value(t, s.viewports[0].annotations[1].deg, 90.0)
+	annotations_destroy(&s.viewports[0].annotations)
+}
+
+// Finishing a drawing must reset the in-progress tool so the next press
+// starts fresh instead of extending the previous one.
+@(test)
+completed_annotation_clears_in_progress :: proc(t: ^testing.T) {
+	s: App_State
+	s.viewports[0].measure = Measurement{
+		from = {1, 1}, to = {9, 9}, shown = true, value = 8, unit = "mm",
+	}
+	s.viewports[0].angle = Angle_State{count = 3, deg = 45, shown = true}
+
+	apply_viewport_delta(&s, Viewport_Delta{
+		active = true, vp = 0, completed = true,
+		annotation = Annotation{kind = .Length, value = 8, unit = "mm"},
+		clear_in_progress = true,
+	})
+	testing.expect(t, !s.viewports[0].measure.shown)
+	testing.expect_value(t, s.viewports[0].angle.count, 0)
+	testing.expect_value(t, len(s.viewports[0].annotations), 1)
+	annotations_destroy(&s.viewports[0].annotations)
+}
+
+// Esc wipes every accumulated annotation, not just the newest.
+@(test)
+escape_clears_all_annotations :: proc(t: ^testing.T) {
+	s: App_State
+	apply_viewport_delta(&s, Viewport_Delta{
+		active = true, vp = 0, completed = true,
+		annotation = Annotation{kind = .Length, value = 5, unit = "mm"},
+	})
+	apply_viewport_delta(&s, Viewport_Delta{
+		active = true, vp = 0, completed = true,
+		annotation = Annotation{kind = .Angle, deg = 30},
+	})
+	testing.expect_value(t, len(s.viewports[0].annotations), 2)
+
+	ns, _ := update(s, Msg{kind = .Clear_Measure})
+	testing.expect_value(t, len(ns.viewports[0].annotations), 0)
+	testing.expect_value(t, ns.tool, Tool.None)
+}
+
+// Annotations are per viewport: a 2x2 layout must not share one list.
+@(test)
+annotations_are_per_viewport :: proc(t: ^testing.T) {
+	s: App_State
+	apply_viewport_delta(&s, Viewport_Delta{
+		active = true, vp = 0, completed = true,
+		annotation = Annotation{kind = .Length, value = 5, unit = "mm"},
+	})
+	testing.expect_value(t, len(s.viewports[0].annotations), 1)
+	testing.expect_value(t, len(s.viewports[1].annotations), 0)
+	annotations_destroy(&s.viewports[0].annotations)
+}

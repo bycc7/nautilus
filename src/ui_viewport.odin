@@ -76,6 +76,13 @@ Viewport_Delta :: struct {
 	// or it vanishes on the next frame.
 	measure: Measurement,
 	angle:   Angle_State,
+	// completed: a drawing was just committed; `annotation` holds it. The
+	// app appends it to the viewport's list instead of overwriting.
+	completed: bool,
+	annotation: Annotation,
+	// clear_in_progress: the in-progress overlays are done and should be
+	// reset, so the next press starts a fresh drawing.
+	clear_in_progress: bool,
 }
 
 @(private)
@@ -417,7 +424,20 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	   angle_press_wanted(p.state.tool, p.input.mouse_pressed[.Left],
 		.Shift in p.input.modifiers, .Ctrl in p.input.modifiers) {
 		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			_ = angle_click(&vp.angle, {f64(ix) + 0.5, f64(iy) + 0.5})
+			if angle_click(&vp.angle, {f64(ix) + 0.5, f64(iy) + 0.5}) {
+				// Third point: the angle is final, so commit it.
+				pending_delta.active = true
+				pending_delta.vp = p.state.index
+				pending_delta.completed = true
+				pending_delta.annotation = Annotation{
+					kind = .Angle,
+					a = vp.angle.a,
+					b = vp.angle.b,
+					c = vp.angle.c,
+					deg = vp.angle.deg,
+				}
+				pending_delta.clear_in_progress = true
+			}
 		}
 	}
 
@@ -439,6 +459,21 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 			vp.measure.value, vp.measure.unit = measure_distance(
 				vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
 			vp.measure.shown = true
+			// Commit: the drawing joins the list and the in-progress state
+			// resets, so the next drag starts a new one.
+			if measure_label_wanted(vp.measure.value, vp.measure.unit) {
+				pending_delta.active = true
+				pending_delta.vp = p.state.index
+				pending_delta.completed = true
+				pending_delta.annotation = Annotation{
+					kind = .Length,
+					value = vp.measure.value,
+					unit = vp.measure.unit,
+					from = vp.measure.from,
+					to = vp.measure.to,
+				}
+				pending_delta.clear_in_progress = true
+			}
 		}
 	}
 	if vp.measure.active {
@@ -549,6 +584,30 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 			label := fmt.tprintf("%.1f %s", vp.measure.value, vp.measure.unit)
 			rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6, (a.y + c.y) * 0.5 - 6,
 				th.color.primary, th.font.size_sm)
+		}
+	}
+
+	// Committed drawings stay on screen; each new one adds to them.
+	for ann in vp.annotations {
+		switch ann.kind {
+		case .Length:
+			a := to_canvas(vp, b, ann.from)
+			c := to_canvas(vp, b, ann.to)
+			rl.draw_line(painter.r, a, c, 1.5, th.color.primary, true)
+			if measure_label_wanted(ann.value, ann.unit) {
+				label := fmt.tprintf("%.1f %s", ann.value, ann.unit)
+				rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6,
+					(a.y + c.y) * 0.5 - 6, th.color.primary, th.font.size_sm)
+			}
+		case .Angle:
+			pa := to_canvas(vp, b, ann.a)
+			pb := to_canvas(vp, b, ann.b)
+			pc := to_canvas(vp, b, ann.c)
+			rl.draw_line(painter.r, pa, pb, 1.5, th.color.warning, true)
+			rl.draw_line(painter.r, pb, pc, 1.5, th.color.warning, true)
+			label := fmt.tprintf("%.1f\u00b0", ann.deg)
+			rl.draw_text(painter.r, label, pb.x + 8, pb.y - 8,
+				th.color.warning, th.font.size_sm)
 		}
 	}
 
