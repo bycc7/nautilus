@@ -324,6 +324,7 @@ install_cached :: proc(s: ^App_State, f: ^Cached_Frame, vp: int) {
 	vw.tex_h = u32(f.info.rows)
 	vw.has_tex = false
 	window_reset(vw, f)
+	s.last_decode_ms = f.decode_ms
 	if vp != s.active_vp do return
 	s.frame = f
 	s.info = f.info

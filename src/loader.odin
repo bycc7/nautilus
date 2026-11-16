@@ -88,6 +88,7 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 		return nil, fmt.aprintf("no decodable frame")
 	}
 
+	sw_decode := init_stopwatch()
 	raw := make([]u8, info.frame_bytes)
 	written, derr := d.pixel_decode_frame(&doc, 0, raw)
 	if derr != .None || written != info.frame_bytes {
@@ -126,6 +127,7 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 	f.raw = raw
 	f.rescale = Rescale{slope = opts.slope, intercept = opts.intercept, valid = opts.slope != 0}
 	f.window = opts
+	f.decode_ms = elapsed_ms(&sw_decode)
 	// Palette LUT slices point into the document's mmap, which
 	// document_destroy unmaps; copy them onto the heap.
 	if info.photometric == .Palette_Color {

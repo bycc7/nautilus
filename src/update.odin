@@ -517,6 +517,40 @@ queue_dropped :: proc(path: string) {
 // ---------------------------------------------------------------------------
 // helpers used by the UI
 
+// status_telemetry is the bottom bar's engine readout: what is on screen,
+// the cache hit rate and the last decode cost. Pure so it is unit-tested.
+status_telemetry :: proc(s: ^App_State) -> string {
+	vp := &s.viewports[s.active_vp]
+	parts: [dynamic]string
+	defer delete(parts)
+	if s.path != "" do append(&parts, short_name(s.path))
+	if s.info.rows > 0 && s.info.cols > 0 {
+		append(&parts, fmt.tprintf("%dx%d", s.info.cols, s.info.rows))
+	}
+	if vp.window.width > 0 {
+		append(&parts, fmt.tprintf("W %.0f / L %.0f", vp.window.width, vp.window.center))
+	}
+	append(&parts, fmt.tprintf("%.2fx", vp.zoom))
+	append(&parts, fmt.tprintf("缓存 %.0f%%", frame_cache_hit_rate(&s.cache) * 100))
+	append(&parts, fmt.tprintf("%d 帧", frame_cache_len(&s.cache)))
+	if s.last_decode_ms > 0 {
+		append(&parts, fmt.tprintf("解码 %.1f ms", s.last_decode_ms))
+	}
+	sb: [dynamic]u8
+	defer delete(sb)
+	for p, i in parts {
+		if i > 0 do append(&sb, ..transmute([]u8)string("  ·  "))
+		append(&sb, ..transmute([]u8)p)
+	}
+	return strings.clone(string(sb[:]), context.temp_allocator)
+}
+
+// status_telemetry_low_hit is the spec's R-3 alarm line: below 80% the
+// cache is thrashing and the UI should say so.
+status_telemetry_low_hit :: proc(s: ^App_State) -> bool {
+	return frame_cache_hit_rate(&s.cache) < 0.8
+}
+
 describe_state :: proc(s: ^App_State) -> string {
 	switch s.status {
 	case .Failed:

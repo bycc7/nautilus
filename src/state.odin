@@ -47,6 +47,9 @@ Viewport_Window :: struct {
 	measure_shown:  bool,
 	measure_value:  f64,
 	measure_unit:   string,
+
+	// Three-click angle tool (Ctrl+Shift+Left).
+	angle: Angle_State,
 }
 
 Load_Status :: enum {
@@ -108,6 +111,10 @@ App_State :: struct {
 	measure_shown:  bool,
 	measure_value:  f64,
 	measure_unit:   string,
+
+	// last_decode_ms is the most recent frame's decode wall time, shown in
+	// the status telemetry.
+	last_decode_ms: f64,
 
 	// M3 inspector: Tag list + decode diagnostics for the shown frame.
 	inspector: Inspector_State,

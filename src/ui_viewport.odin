@@ -162,6 +162,47 @@ measure_angle_deg :: proc(a, vertex, c: [2]f64) -> f64 {
 	return math.acos(cos_t) * (180.0 / math.PI)
 }
 
+// Angle_State is the three-click angle tool: A, vertex B, C. Pure so the
+// click sequence is unit-tested without a window.
+Angle_State :: struct {
+	count: int,
+	a:     [2]f64,
+	b:     [2]f64,
+	c:     [2]f64,
+	shown: bool,
+	deg:   f64,
+}
+
+angle_reset :: proc(st: ^Angle_State) {
+	st^ = Angle_State{}
+}
+
+// angle_click records one point. Returns true when the third point
+// completed the measurement; the fourth click starts a new one.
+angle_click :: proc(st: ^Angle_State, pt: [2]f64) -> bool {
+	switch st.count {
+	case 0:
+		st.a = pt
+		st.count = 1
+		st.shown = false
+		st.deg = 0
+	case 1:
+		st.b = pt
+		st.count = 2
+	case 2:
+		st.c = pt
+		st.count = 3
+		st.deg = measure_angle_deg(st.a, st.b, st.c)
+		st.shown = true
+		return true
+	case:
+		angle_reset(st)
+		st.a = pt
+		st.count = 1
+	}
+	return false
+}
+
 // probe_pixel fills the probe fields from the cached frame's raw bytes.
 probe_pixel :: proc(vp: ^Viewport_Window, frame: ^Cached_Frame, x, y: int) {
 	info := frame.info
@@ -331,9 +372,18 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		vp.probe_valid = false
 	}
 
+	// Ctrl+Shift+Left: three clicks define an angle (A, vertex B, C).
+	if inside && p.input.mouse_pressed[.Left] &&
+	   .Shift in p.input.modifiers && .Ctrl in p.input.modifiers && frame != nil {
+		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
+			_ = angle_click(&vp.angle, {f64(ix) + 0.5, f64(iy) + 0.5})
+		}
+	}
+
 	// Shift+Left measures. The drag is tracked in image coordinates so the
 	// result survives zoom and pan.
-	if inside && p.input.mouse_pressed[.Left] && .Shift in p.input.modifiers && frame != nil {
+	if inside && p.input.mouse_pressed[.Left] && .Shift in p.input.modifiers &&
+	   .Ctrl not_in p.input.modifiers && frame != nil {
 		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
 			vp.measure_active = true
 			vp.measure_shown = false
@@ -439,6 +489,24 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		label := fmt.tprintf("%.1f %s", vp.measure_value, vp.measure_unit)
 		rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6, (a.y + c.y) * 0.5 - 6,
 			th.color.primary, th.font.size_sm)
+	}
+
+	// Angle overlay: two rays from the vertex plus the degree label.
+	if vp.angle.count >= 2 {
+		to_canvas :: proc(vp: ^Viewport_Window, b: rl.Rect, pt: [2]f64) -> [2]f32 {
+			return image_point_to_canvas(vp, b, {f32(pt[0]) - 0.5, f32(pt[1]) - 0.5})
+		}
+		pb := to_canvas(vp, b, vp.angle.b)
+		pa := vp.angle.count >= 1 ? to_canvas(vp, b, vp.angle.a) : pb
+		rl.draw_line(painter.r, pa, pb, 1.5, th.color.warning, true)
+		if vp.angle.count >= 3 {
+			pc := to_canvas(vp, b, vp.angle.c)
+			rl.draw_line(painter.r, pb, pc, 1.5, th.color.warning, true)
+			label := fmt.tprintf("%.1f°", vp.angle.deg)
+			rl.draw_text(painter.r, label, pb.x + 8, pb.y - 8, th.color.warning, th.font.size_sm)
+		} else {
+			rl.draw_text(painter.r, "选第 3 点", pa.x + 8, pa.y - 8, th.color.warning, th.font.size_sm)
+		}
 	}
 
 	// 4-corner clinical HUD (g3-a) + bottom-right scale bar. Right-side

@@ -181,6 +181,14 @@ status_bar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	snap^ = s
 	text := describe_state(snap)
 	if text == "" && s.status_text != "" do text = s.status_text
+	// Engine readout replaces the plain description once a frame is up:
+	// it carries the cache hit rate the spec's R-3 alarm watches.
+	if s.status == .Ready {
+		text = status_telemetry(snap)
+		if status_telemetry_low_hit(snap) {
+			text = fmt.tprintf("%s  ·  缓存偏低", text)
+		}
+	}
 	return rl.col(
 		rl.text(text, th.color.fg_muted, th.font.size_sm),
 		// Shallow bar: a couple of pixels of breathing room, not a band.

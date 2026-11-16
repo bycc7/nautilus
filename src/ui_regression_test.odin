@@ -8,6 +8,7 @@ package nautilus
 //   2. frame rows show the SOP Instance UID with a middle ellipsis
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:sync"
 import rl "../vendor/skald"
@@ -357,4 +358,61 @@ layout_cycle_needs_content :: proc(t: ^testing.T) {
 	s2.has_tree = true
 	cycle_layout(&s2)
 	testing.expect_value(t, s2.layout, View_Layout.Two)
+}
+
+// ---------------------------------------------------------------------------
+// Angle tool: three clicks define A, vertex B, C.
+
+@(test)
+angle_click_three_points_complete :: proc(t: ^testing.T) {
+	st: Angle_State
+	testing.expect(t, !angle_click(&st, {10, 0}))
+	testing.expect_value(t, st.count, 1)
+	testing.expect(t, !angle_click(&st, {0, 0}))
+	testing.expect_value(t, st.count, 2)
+	testing.expect(t, angle_click(&st, {0, 10})) // completes
+	testing.expect(t, st.shown)
+	testing.expect(t, math.abs(st.deg - 90.0) < 1e-6)
+
+	// A fourth click starts a fresh sequence instead of extending.
+	testing.expect(t, !angle_click(&st, {5, 5}))
+	testing.expect_value(t, st.count, 1)
+	testing.expect(t, !st.shown)
+}
+
+@(test)
+angle_state_reset :: proc(t: ^testing.T) {
+	st := Angle_State{count = 2, shown = true, deg = 45}
+	angle_reset(&st)
+	testing.expect_value(t, st.count, 0)
+	testing.expect(t, !st.shown)
+}
+
+// ---------------------------------------------------------------------------
+// Status bar telemetry.
+
+@(test)
+status_telemetry_reports_cache_and_perf :: proc(t: ^testing.T) {
+	s: App_State
+	frame_cache_init(&s.cache, 8, 1 << 20)
+	defer frame_cache_destroy(&s.cache)
+	s.cache.hits = 9
+	s.cache.misses = 1
+	s.last_decode_ms = 12.5
+	s.status = .Ready
+	s.path = "study/ct_small.dcm"
+	s.info.rows = 512
+	s.info.cols = 512
+	s.viewports[0].window = {center = 40, width = 400, valid_window = true}
+	s.viewports[0].zoom = 1.5
+
+	text := status_telemetry(&s)
+	for want in ([]string{"ct_small.dcm", "512x512", "W 400 / L 40", "1.50x", "缓存 90%", "0 帧", "解码 12.5 ms"}) {
+		testing.expectf(t, strings.contains(text, want), "status %q should mention %q", text, want)
+	}
+	testing.expect(t, !status_telemetry_low_hit(&s), "90% is above the warning line")
+
+	s.cache.hits = 1
+	s.cache.misses = 9
+	testing.expect(t, status_telemetry_low_hit(&s), "10% must warn")
 }
