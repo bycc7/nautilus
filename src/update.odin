@@ -51,6 +51,7 @@ Msg_Kind :: enum u8 {
 	Cine_Faster,
 	Cine_Slower,
 	Clear_Measure,
+	Set_Tool,
 	Noop,
 }
 
@@ -433,9 +434,19 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		cine_toggle(&ns.cine)
 		if ns.cine.playing do cine_mark_advanced(&ns.cine, now_ms())
 
+	case .Set_Tool:
+		// `row` carries the clicked Tool. Clicking the armed tool disarms.
+		ns.tool = tool_toggle(ns.tool, Tool(clamp(m.row, 0, int(Tool.Angle))))
+		if ns.tool != .None {
+			// Arm on the active panel: the tool applies to whichever pane
+			// the pointer is over, but the outline shows the target.
+			ns.active_vp = clamp(ns.active_vp, 0, layout_count(ns.layout) - 1)
+		}
+
 	case .Clear_Measure:
-		// Esc: drop this viewport's length and angle overlays. Measurements
-		// are per-panel, so the active one is the only sensible target.
+		// Esc: leave the tool mode and drop this viewport's overlays.
+		// Measurements are per-panel, so the active one is the target.
+		ns.tool = .None
 		if vp := vp_active(&ns); vp != nil {
 			vp.measure = {}
 			vp.angle = {}

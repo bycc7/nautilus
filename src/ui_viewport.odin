@@ -29,6 +29,9 @@ View_State :: struct {
 	// has_tree: a directory is open, so an unbound pane is a layout slot
 	// rather than the app's initial state.
 	has_tree: bool,
+	// tool is the armed measurement tool; the pointer honours it so the
+	// user does not have to hold a modifier chord.
+	tool: Tool,
 }
 
 // vp_hover / vp_pressed carry the panel the pointer is over (and last
@@ -232,15 +235,18 @@ probe_pixel :: proc(vp: ^Viewport_Window, frame: ^Cached_Frame, x, y: int) {
 }
 
 // wl_press_wanted / wl_hold_wanted decide whether a pointer gesture is a
-// window/level drag: right button always, left button only without Shift
-// (Shift+Left is reserved for measurement). Pure, so the button/modifier
+// window/level drag: right button always, left button only when no
+// measurement tool is armed and Shift is not held (Shift+Left, and the
+// toolbar tools, own the left button). Pure, so the button/modifier/tool
 // matrix is unit-tested.
-wl_press_wanted :: proc(right_pressed, left_pressed, shift: bool) -> bool {
-	return right_pressed || (left_pressed && !shift)
+wl_press_wanted :: proc(right_pressed, left_pressed, shift: bool, tool: Tool = .None) -> bool {
+	if right_pressed do return true
+	return left_pressed && !shift && tool == .None
 }
 
-wl_hold_wanted :: proc(right_down, left_down, shift: bool) -> bool {
-	return right_down || (left_down && !shift)
+wl_hold_wanted :: proc(right_down, left_down, shift: bool, tool: Tool = .None) -> bool {
+	if right_down do return true
+	return left_down && !shift && tool == .None
 }
 
 // Pane_State is what one viewport panel should show. Pure so the
@@ -271,6 +277,10 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	b := painter.bounds
 	th := p.theme
 	vp := &p.state.vp
+	// The snapshot is a copy; keep the incoming values so the fold below
+	// can tell whether this frame changed anything.
+	prev_measure := vp.measure
+	prev_angle := vp.angle
 	frame := p.state.frame
 
 	rl.draw_rect(painter.r, b, rl.rgb(0x000000))
@@ -377,18 +387,21 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		vp.probe_valid = false
 	}
 
-	// Ctrl+Shift+Left: three clicks define an angle (A, vertex B, C).
-	if inside && p.input.mouse_pressed[.Left] &&
-	   .Shift in p.input.modifiers && .Ctrl in p.input.modifiers && frame != nil {
+	// Angle: three clicks (A, vertex B, C). Armed by the toolbar's angle
+	// tool, or by the legacy Ctrl+Shift chord.
+	if inside && frame != nil &&
+	   angle_press_wanted(p.state.tool, p.input.mouse_pressed[.Left],
+		.Shift in p.input.modifiers, .Ctrl in p.input.modifiers) {
 		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
 			_ = angle_click(&vp.angle, {f64(ix) + 0.5, f64(iy) + 0.5})
 		}
 	}
 
-	// Shift+Left measures. The drag is tracked in image coordinates so the
-	// result survives zoom and pan.
-	if inside && p.input.mouse_pressed[.Left] && .Shift in p.input.modifiers &&
-	   .Ctrl not_in p.input.modifiers && frame != nil {
+	// Length: drag to measure. Armed by the toolbar's length tool, or by
+	// the legacy Shift chord (without Ctrl, which belongs to the angle).
+	if inside && frame != nil &&
+	   measure_press_wanted(p.state.tool, p.input.mouse_pressed[.Left],
+		.Shift in p.input.modifiers && .Ctrl not_in p.input.modifiers) {
 		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
 			vp.measure.active = true
 			vp.measure.shown = false
@@ -414,9 +427,15 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	}
 
 	// Measurement/angle edits are produced by the painter, which only holds
-	// a per-frame copy; fold them back or they vanish next frame.
-	pending_delta.measure = vp.measure
-	pending_delta.angle = vp.angle
+	// a per-frame copy; fold them back or they vanish next frame. `active`
+	// must be set: update only applies the delta when it is, which is why
+	// a measurement used to be computed and then silently dropped.
+	if vp.measure != prev_measure || vp.angle != prev_angle {
+		pending_delta.active = true
+		pending_delta.vp = p.state.index
+		pending_delta.measure = vp.measure
+		pending_delta.angle = vp.angle
+	}
 
 	// W/L and pan drags fold into pending_delta (this `vp` is a per-frame
 	// copy — mutating it would be thrown away); update applies the result
@@ -430,7 +449,7 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	// delta saw a zeroed origin and dropped the gesture — the reason right
 	// -drag W/L never moved either.
 	if wl_press_wanted(p.input.mouse_pressed[.Right], p.input.mouse_pressed[.Left],
-		.Shift in p.input.modifiers) && inside {
+		.Shift in p.input.modifiers, p.state.tool) && inside {
 		pending_delta.active = true
 		pending_delta.vp = p.state.index
 		pending_delta.wl_drag = true
@@ -440,7 +459,7 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		pending_delta.drag_from = p.input.mouse_pos
 	}
 	if wl_hold_wanted(p.input.mouse_buttons[.Right], p.input.mouse_buttons[.Left],
-		.Shift in p.input.modifiers) && vp.wl_origin_w != 0 {
+		.Shift in p.input.modifiers, p.state.tool) && vp.wl_origin_w != 0 {
 		dx := p.input.mouse_pos.x - vp.wl_drag_origin.x
 		dy := p.input.mouse_pos.y - vp.wl_drag_origin.y
 		w := max(vp.wl_origin_w * math.pow(f64(2), f64(dx) / 256.0), 1)

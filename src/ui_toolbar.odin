@@ -54,6 +54,12 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 		// playback rate is visible without a separate control.
 		tbtn(ctx, s.cine.playing ? fmt.tprintf("暂停 %d fps", s.cine.fps) : "播放",
 			Msg{kind = .Toggle_Cine}, 10, s.cine.playing),
+		// Measurement tools: click to arm, click again to disarm. Armed
+		// tools take the left button, so no modifier chord is needed.
+		tbtn(ctx, "长度", Msg{kind = .Set_Tool, row = int(Tool.Length)}, 11,
+			s.tool == .Length),
+		tbtn(ctx, "角度", Msg{kind = .Set_Tool, row = int(Tool.Angle)}, 12,
+			s.tool == .Angle),
 		rl.flex(1, rl.spacer(0)),
 		tbtn(ctx, "标签面板", Msg{kind = .Toggle_Inspector}, 9, s.inspector.open),
 		width = 0,

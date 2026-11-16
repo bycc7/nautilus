@@ -71,6 +71,9 @@ App_State :: struct {
 	// Cine playback (Space / toolbar). Lives on the app so the timer
 	// outlives frames; the series it drives is the active viewport's flip.
 	cine: Cine_State,
+	// Armed measurement tool (toolbar). None means only the modifier
+	// chords measure, which is the pre-toolbar behaviour.
+	tool: Tool,
 	err:    string,
 	// last_dir is the directory of the most recent successful open; the
 	// file dialog starts there instead of the home directory, which

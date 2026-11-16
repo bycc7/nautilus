@@ -167,6 +167,7 @@ vp_canvas :: proc(ctx: ^rl.Ctx(Msg), s: App_State, i: int) -> rl.View {
 			index = i,
 			active = i == s.active_vp,
 			has_tree = s.has_tree,
+			tool = s.tool,
 		},
 		input = ctx.input^,
 		theme = ctx.theme,
@@ -188,6 +189,12 @@ status_bar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 		if status_telemetry_low_hit(snap) {
 			text = fmt.tprintf("%s  ·  缓存偏低", text)
 		}
+	}
+	// An armed tool is a mode: say so, or the next left drag silently
+	// measures instead of adjusting the window.
+	if s.tool != .None {
+		name := s.tool == .Length ? "长度" : "角度"
+		text = fmt.tprintf("%s  ·  工具: %s (Esc 退出)", text, name)
 	}
 	return rl.col(
 		rl.text(text, th.color.fg_muted, th.font.size_sm),
