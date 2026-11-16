@@ -50,6 +50,8 @@ Viewport_Delta :: struct {
 	vp:     int,
 	// wl_drag: this delta carries a W/L drag (window + origins valid).
 	wl_drag: bool,
+	// wl_end: the W/L button was released; clear the latched origins.
+	wl_end: bool,
 	// window is the live W/L; wl_origin_* are its pre-drag values.
 	window:      d.Render_Options,
 	wl_origin_w: f64,
@@ -59,6 +61,8 @@ Viewport_Delta :: struct {
 	drag_from: [2]f32,
 	// pan_drag: this delta carries a pan drag (pan + pan_base valid).
 	pan_drag: bool,
+	// pan_end mirrors wl_end for the pan gesture.
+	pan_end: bool,
 	// pan is the live position; pan_base is the camera pan at press time.
 	pan:      [2]f32,
 	pan_base: [2]f32,
@@ -179,6 +183,18 @@ probe_pixel :: proc(vp: ^Viewport_Window, frame: ^Cached_Frame, x, y: int) {
 	g := lut_map(real, vp.window.center, vp.window.width)
 	if vp.window.invert do g = 255 - g
 	vp.probe_gray = g
+}
+
+// wl_press_wanted / wl_hold_wanted decide whether a pointer gesture is a
+// window/level drag: right button always, left button only without Shift
+// (Shift+Left is reserved for measurement). Pure, so the button/modifier
+// matrix is unit-tested.
+wl_press_wanted :: proc(right_pressed, left_pressed, shift: bool) -> bool {
+	return right_pressed || (left_pressed && !shift)
+}
+
+wl_hold_wanted :: proc(right_down, left_down, shift: bool) -> bool {
+	return right_down || (left_down && !shift)
 }
 
 // Pane_State is what one viewport panel should show. Pure so the
@@ -345,7 +361,16 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	// W/L and pan drags fold into pending_delta (this `vp` is a per-frame
 	// copy — mutating it would be thrown away); update applies the result
 	// to the real viewport next frame.
-	if p.input.mouse_pressed[.Right] && inside {
+	// W/L drag: right button anywhere, or left without Shift (Shift+Left
+	// is the measurement tool, so the two never start together).
+	//
+	// The drag ORIGIN lives on the viewport (vp.wl_origin_*, latched by
+	// apply_viewport_delta), not only in `pending_delta`: update clears
+	// the delta after every fold, so a hold frame that consulted only the
+	// delta saw a zeroed origin and dropped the gesture — the reason right
+	// -drag W/L never moved either.
+	if wl_press_wanted(p.input.mouse_pressed[.Right], p.input.mouse_pressed[.Left],
+		.Shift in p.input.modifiers) && inside {
 		pending_delta.active = true
 		pending_delta.vp = p.state.index
 		pending_delta.wl_drag = true
@@ -354,13 +379,26 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		pending_delta.wl_origin_l = vp.window.center
 		pending_delta.drag_from = p.input.mouse_pos
 	}
-	if p.input.mouse_buttons[.Right] && pending_delta.active && pending_delta.vp == p.state.index && pending_delta.wl_origin_w != 0 {
-		dx := p.input.mouse_pos.x - pending_delta.drag_from.x
-		dy := p.input.mouse_pos.y - pending_delta.drag_from.y
-		w := max(pending_delta.wl_origin_w * math.pow(f64(2), f64(dx) / 256.0), 1)
-		l := pending_delta.wl_origin_l + f64(dy) * pending_delta.wl_origin_w / 512.0
+	if wl_hold_wanted(p.input.mouse_buttons[.Right], p.input.mouse_buttons[.Left],
+		.Shift in p.input.modifiers) && vp.wl_origin_w != 0 {
+		dx := p.input.mouse_pos.x - vp.wl_drag_origin.x
+		dy := p.input.mouse_pos.y - vp.wl_drag_origin.y
+		w := max(vp.wl_origin_w * math.pow(f64(2), f64(dx) / 256.0), 1)
+		l := vp.wl_origin_l + f64(dy) * vp.wl_origin_w / 512.0
+		pending_delta.active = true
+		pending_delta.vp = p.state.index
+		pending_delta.wl_drag = true
+		pending_delta.window = vp.window
 		pending_delta.window.width = w
 		pending_delta.window.center = l
+		pending_delta.wl_origin_w = vp.wl_origin_w
+		pending_delta.wl_origin_l = vp.wl_origin_l
+		pending_delta.drag_from = vp.wl_drag_origin
+	}
+	if (p.input.mouse_released[.Right] || p.input.mouse_released[.Left]) && vp.wl_origin_w != 0 {
+		pending_delta.active = true
+		pending_delta.vp = p.state.index
+		pending_delta.wl_end = true
 	}
 	if p.input.mouse_pressed[.Middle] && inside {
 		pending_delta.active = true
@@ -370,8 +408,18 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		pending_delta.pan_base = vp.pan
 		pending_delta.drag_from = p.input.mouse_pos
 	}
-	if p.input.mouse_buttons[.Middle] && pending_delta.active && pending_delta.vp == p.state.index {
-		pending_delta.pan = pending_delta.pan_base + (p.input.mouse_pos - pending_delta.drag_from)
+	if p.input.mouse_buttons[.Middle] && vp.pan_origin != {0, 0} {
+		pending_delta.active = true
+		pending_delta.vp = p.state.index
+		pending_delta.pan_drag = true
+		pending_delta.pan = vp.pan_from + (p.input.mouse_pos - vp.pan_origin)
+		pending_delta.pan_base = vp.pan_from
+		pending_delta.drag_from = vp.pan_origin
+	}
+	if p.input.mouse_released[.Middle] && vp.pan_origin != {0, 0} {
+		pending_delta.active = true
+		pending_delta.vp = p.state.index
+		pending_delta.pan_end = true
 	}
 
 	// Ctrl+wheel zooms; a plain wheel pages the hovered series (view

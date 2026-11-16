@@ -146,3 +146,20 @@ pane_state_priority :: proc(t: ^testing.T) {
 	testing.expect_value(t, pane_state(nil, .Loading, false), Pane_State.Loading)
 	testing.expect_value(t, pane_state(nil, .Failed, false), Pane_State.Failed)
 }
+
+@(test)
+wl_gesture_matrix :: proc(t: ^testing.T) {
+	// Right button is always a W/L drag.
+	testing.expect(t, wl_press_wanted(true, false, false))
+	testing.expect(t, wl_press_wanted(true, false, true))
+	// Left button is W/L only without Shift; Shift+Left is measurement.
+	testing.expect(t, wl_press_wanted(false, true, false))
+	testing.expect(t, !wl_press_wanted(false, true, true))
+	// Nothing pressed.
+	testing.expect(t, !wl_press_wanted(false, false, false))
+
+	testing.expect(t, wl_hold_wanted(true, false, false))
+	testing.expect(t, wl_hold_wanted(false, true, false))
+	testing.expect(t, !wl_hold_wanted(false, true, true))
+	testing.expect(t, !wl_hold_wanted(false, false, false))
+}

@@ -240,14 +240,24 @@ apply_viewport_delta :: proc(s: ^App_State, d: Viewport_Delta) -> bool {
 			vp.has_tex = false
 		}
 		vp.window = d.window
-		// Keep the drag origins so a next-frame drag continues from here.
+		// Latch the drag origin on the viewport: the painter reads it from
+		// its per-frame snapshot, and `pending_delta` is cleared after
+		// every fold, so the delta alone cannot carry a gesture.
 		vp.wl_origin_w = d.wl_origin_w
 		vp.wl_origin_l = d.wl_origin_l
+		vp.wl_drag_origin = d.drag_from
+	}
+	if d.wl_end {
+		vp.wl_origin_w = 0
+		vp.wl_origin_l = 0
 	}
 	if d.pan_drag {
 		vp.pan = d.pan
 		vp.pan_from = d.pan_base
-		vp.pan_origin = d.pan_base
+		vp.pan_origin = d.drag_from
+	}
+	if d.pan_end {
+		vp.pan_origin = {0, 0}
 	}
 	if d.zoomed {
 		vp.zoom = d.zoom

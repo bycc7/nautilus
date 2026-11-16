@@ -79,6 +79,14 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		rl.send(ctx, Msg{kind = .Pool_Drained})
 	}
 
+	// Pointer drags are the same story: the painter records what the
+	// gesture did into `pending_delta`, but a drag produces no Msg of its
+	// own, and `update` is the only place that folds the delta into real
+	// state. Wake it so W/L / pan / zoom land the next frame.
+	if pending_delta.active {
+		rl.send(ctx, Msg{kind = .Noop})
+	}
+
 	// Panel routing: the painters stamp which panel the pointer is over
 	// (and last pressed); view owns the Msg channel. A press activates
 	// that panel, and the wheel pages the hovered panel's own series.
