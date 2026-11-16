@@ -41,9 +41,6 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 		rl.text("NAUTILUS", th.color.fg, th.font.size_sm),
 		tbtn(ctx, "打开文件", Msg{kind = .Open_Dialog}, 0),
 		tbtn(ctx, "打开目录", Msg{kind = .Open_Directory}, 1),
-		// Always visible: with the tree hidden this (or Ctrl+S) is the way
-		// back, since the tree's own collapse button goes with it.
-		tbtn(ctx, "缩略图", Msg{kind = .Toggle_Sidebar}, 2, s.sidebar_open),
 		tbtn(ctx, fmt.tprintf("布局 %s", layout_label), Msg{kind = .Layout_Cycle}, 3),
 		tbtn(ctx, "反相", Msg{kind = .Invert}, 4, vp_active(s).window.invert),
 		tbtn(ctx, "翻转 H", Msg{kind = .Flip_H}, 5, vp_active(s).flip_h),
@@ -63,6 +60,11 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 		tbtn(ctx, "删除", Msg{kind = .Set_Tool, row = int(Tool.Erase)}, 13,
 			s.tool == .Erase),
 		rl.flex(1, rl.spacer(0)),
+		// Sidebar and inspector are the two panels, so their toggles sit
+		// together on the right. Always visible: with the tree hidden this
+		// (or Ctrl+S) is the way back, since the tree's own collapse button
+		// goes with it.
+		tbtn(ctx, "缩略图", Msg{kind = .Toggle_Sidebar}, 2, s.sidebar_open),
 		tbtn(ctx, "标签面板", Msg{kind = .Toggle_Inspector}, 9, s.inspector.open),
 		width = 0,
 		height = scl(40),
