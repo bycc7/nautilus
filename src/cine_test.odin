@@ -103,3 +103,73 @@ escape_disarms_the_tool :: proc(t: ^testing.T) {
 	ns, _ := update(s, Msg{kind = .Clear_Measure})
 	testing.expect_value(t, ns.tool, Tool.None)
 }
+
+// ---------------------------------------------------------------------------
+// Length: pressing the first point must not print "0.0 mm".
+
+@(test)
+measure_label_hidden_at_zero_distance :: proc(t: ^testing.T) {
+	// Pressing without moving is a zero-length measurement; a label there
+	// reads as "0.0 mm" and looks like a broken tool.
+	testing.expect(t, !measure_label_wanted(0, "mm"))
+	testing.expect(t, !measure_label_wanted(0, "px"))
+	// Any real extent shows, including sub-millimetre.
+	testing.expect(t, measure_label_wanted(0.1, "mm"))
+	testing.expect(t, measure_label_wanted(120, "mm"))
+}
+
+// ---------------------------------------------------------------------------
+// Angle: live preview. Point 1 -> ray follows the cursor; point 2 (vertex)
+// -> second ray and the live angle follow; point 3 locks it.
+
+@(test)
+angle_guide_first_point_follows_cursor :: proc(t: ^testing.T) {
+	st := Angle_State{count = 1, a = {10, 10}, hover = {40, 10}, hover_valid = true}
+	g := angle_guide(&st)
+	testing.expect(t, g.show_first)
+	testing.expect_value(t, g.first_from, [2]f64{10, 10})
+	testing.expect_value(t, g.first_to, [2]f64{40, 10})
+	// No second ray and no degree until the vertex is placed.
+	testing.expect(t, !g.show_second)
+	testing.expect(t, !g.show_deg)
+}
+
+@(test)
+angle_guide_two_points_shows_live_angle :: proc(t: ^testing.T) {
+	// A is right of the vertex, the cursor is above it: 90 degrees.
+	st := Angle_State{count = 2, a = {10, 0}, b = {0, 0}, hover = {0, 10}, hover_valid = true}
+	g := angle_guide(&st)
+	testing.expect(t, g.show_first)
+	testing.expect_value(t, g.first_from, [2]f64{10, 0})
+	testing.expect_value(t, g.first_to, [2]f64{0, 0})
+	testing.expect(t, g.show_second)
+	testing.expect_value(t, g.second_from, [2]f64{0, 0})
+	testing.expect_value(t, g.second_to, [2]f64{0, 10})
+	testing.expect(t, g.show_deg)
+	testing.expect_value(t, g.deg, 90.0)
+}
+
+@(test)
+angle_guide_three_points_locks_the_result :: proc(t: ^testing.T) {
+	st := Angle_State{
+		count = 3,
+		a = {10, 0}, b = {0, 0}, c = {0, 10},
+		deg = 90, shown = true,
+		// A stale hover must not override the locked third point.
+		hover = {50, 50}, hover_valid = true,
+	}
+	g := angle_guide(&st)
+	testing.expect(t, g.show_second)
+	testing.expect_value(t, g.second_to, [2]f64{0, 10})
+	testing.expect(t, g.show_deg)
+	testing.expect_value(t, g.deg, 90.0)
+}
+
+@(test)
+angle_guide_without_hover_draws_only_placed_rays :: proc(t: ^testing.T) {
+	st := Angle_State{count = 1, a = {5, 5}}
+	g := angle_guide(&st)
+	testing.expect(t, !g.show_first)
+	testing.expect(t, !g.show_second)
+	testing.expect(t, !g.show_deg)
+}

@@ -170,6 +170,13 @@ measure_angle_deg :: proc(a, vertex, c: [2]f64) -> f64 {
 	return math.acos(cos_t) * (180.0 / math.PI)
 }
 
+// measure_label_wanted hides the length label while the measurement has
+// no extent: pressing the first point used to print "0.0 mm", which reads
+// as a broken tool rather than "now drag".
+measure_label_wanted :: proc(value: f64, unit: string) -> bool {
+	return value > 0
+}
+
 // Angle_State is the three-click angle tool: A, vertex B, C. Pure so the
 // click sequence is unit-tested without a window.
 Angle_State :: struct {
@@ -179,6 +186,10 @@ Angle_State :: struct {
 	c:     [2]f64,
 	shown: bool,
 	deg:   f64,
+	// hover is the pointer in image space, kept so the in-progress rays
+	// and the live angle can follow the cursor between clicks.
+	hover:       [2]f64,
+	hover_valid: bool,
 }
 
 angle_reset :: proc(st: ^Angle_State) {
@@ -387,6 +398,19 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		vp.probe_valid = false
 	}
 
+	// Track the pointer in image space so the in-progress angle rays and
+	// the live reading follow the cursor between clicks.
+	if inside && frame != nil {
+		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
+			vp.angle.hover = {f64(ix) + 0.5, f64(iy) + 0.5}
+			vp.angle.hover_valid = true
+		} else {
+			vp.angle.hover_valid = false
+		}
+	} else {
+		vp.angle.hover_valid = false
+	}
+
 	// Angle: three clicks (A, vertex B, C). Armed by the toolbar's angle
 	// tool, or by the legacy Ctrl+Shift chord.
 	if inside && frame != nil &&
@@ -511,30 +535,41 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	}
 
 	// Measurement overlay: line + value at its midpoint.
-	if vp.measure.shown {
-		a := image_point_to_canvas(vp, b, {f32(vp.measure.from.x) - 0.5, f32(vp.measure.from.y) - 0.5})
-		c := image_point_to_canvas(vp, b, {f32(vp.measure.to.x) - 0.5, f32(vp.measure.to.y) - 0.5})
-		rl.draw_line(painter.r, a, c, 1.5, th.color.primary, true)
-		label := fmt.tprintf("%.1f %s", vp.measure.value, vp.measure.unit)
-		rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6, (a.y + c.y) * 0.5 - 6,
-			th.color.primary, th.font.size_sm)
+	to_canvas :: proc(vp: ^Viewport_Window, b: rl.Rect, pt: [2]f64) -> [2]f32 {
+		return image_point_to_canvas(vp, b, {f32(pt[0]) - 0.5, f32(pt[1]) - 0.5})
 	}
 
-	// Angle overlay: two rays from the vertex plus the degree label.
-	if vp.angle.count >= 2 {
-		to_canvas :: proc(vp: ^Viewport_Window, b: rl.Rect, pt: [2]f64) -> [2]f32 {
-			return image_point_to_canvas(vp, b, {f32(pt[0]) - 0.5, f32(pt[1]) - 0.5})
+	// Length overlay: line + value. The label is suppressed at zero extent
+	// so pressing the first point does not read "0.0 mm".
+	if vp.measure.shown {
+		a := to_canvas(vp, b, vp.measure.from)
+		c := to_canvas(vp, b, vp.measure.to)
+		rl.draw_line(painter.r, a, c, 1.5, th.color.primary, true)
+		if measure_label_wanted(vp.measure.value, vp.measure.unit) {
+			label := fmt.tprintf("%.1f %s", vp.measure.value, vp.measure.unit)
+			rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6, (a.y + c.y) * 0.5 - 6,
+				th.color.primary, th.font.size_sm)
 		}
-		pb := to_canvas(vp, b, vp.angle.b)
-		pa := vp.angle.count >= 1 ? to_canvas(vp, b, vp.angle.a) : pb
-		rl.draw_line(painter.r, pa, pb, 1.5, th.color.warning, true)
-		if vp.angle.count >= 3 {
-			pc := to_canvas(vp, b, vp.angle.c)
-			rl.draw_line(painter.r, pb, pc, 1.5, th.color.warning, true)
-			label := fmt.tprintf("%.1f°", vp.angle.deg)
-			rl.draw_text(painter.r, label, pb.x + 8, pb.y - 8, th.color.warning, th.font.size_sm)
+	}
+
+	// Angle overlay: the rays follow the cursor until the third point
+	// locks the reading (see angle_guide for the per-click rules).
+	if g := angle_guide(&vp.angle); g.show_first || g.show_second {
+		vertex := g.show_second ? to_canvas(vp, b, g.second_from) : to_canvas(vp, b, g.first_to)
+		if g.show_first {
+			rl.draw_line(painter.r, to_canvas(vp, b, g.first_from),
+				to_canvas(vp, b, g.first_to), 1.5, th.color.warning, true)
+		}
+		if g.show_second {
+			rl.draw_line(painter.r, to_canvas(vp, b, g.second_from),
+				to_canvas(vp, b, g.second_to), 1.5, th.color.warning, true)
+		}
+		if g.show_deg {
+			label := fmt.tprintf("%.1f°", g.deg)
+			rl.draw_text(painter.r, label, vertex.x + 8, vertex.y - 8, th.color.warning, th.font.size_sm)
 		} else {
-			rl.draw_text(painter.r, "选第 3 点", pa.x + 8, pa.y - 8, th.color.warning, th.font.size_sm)
+			rl.draw_text(painter.r, "选第 2 点", vertex.x + 8, vertex.y - 8,
+				th.color.warning, th.font.size_sm)
 		}
 	}
 
