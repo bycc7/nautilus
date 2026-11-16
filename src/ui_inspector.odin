@@ -6,6 +6,7 @@ package nautilus
 // `tag_keywords.odin`；搜索覆盖 Tag 号、Keyword 与值文本三路。
 
 import "core:fmt"
+import "core:time"
 import "core:os"
 import "core:strings"
 import rl "../vendor/skald"
@@ -240,6 +241,8 @@ Inspector_State :: struct {
 	toast:      string, // owned
 	tag_last_row: int,  // last clicked row index, for double-click timing
 	tag_last_ms:  i64,
+	selected_row: int,  // row highlighted after a click / copy
+	toast_ms:     i64,  // when the confirmation was set
 }
 
 @(private)
@@ -364,6 +367,32 @@ paint_divider :: proc(payload: ^Divider_Payload, painter: rl.Canvas_Painter) {
 // rows and the search box, so their first columns line up.
 INSPECTOR_INSET_X :: 4
 
+// Fixed column widths (scaled with the window). A grid, not intrinsic
+// widths: long keywords used to shove the value column out of the pane.
+// Proportional column weights: the panel is user-resizable, so fixed
+// pixel widths pushed VALUE out of a narrow panel. flex() distributes
+// the row's width by weight at any panel size.
+TAG_COL_W :: 0.26
+VR_COL_W :: 0.09
+KEYWORD_COL_W :: 0.34
+VALUE_COL_W :: 1.0
+TAG_CELL_GAP :: 8
+
+Tag_Row_Highlight :: enum u8 { None, Zebra, Hover, Selected }
+
+// tag_row_highlight resolves the priority: selected > hover > zebra.
+tag_row_highlight :: proc(i: int, hovered: bool, selected, idx: int) -> Tag_Row_Highlight {
+	if selected >= 0 && idx == selected do return .Selected
+	if hovered do return .Hover
+	if i % 2 == 1 do return .Zebra
+	return .None
+}
+
+// toast_is_fresh keeps the copy confirmation on screen for 2 seconds.
+toast_is_fresh :: proc(now_ms, set_ms: i64) -> bool {
+	return now_ms >= set_ms && now_ms - set_ms < 2000
+}
+
 // tag_copy_text is what a copied tag row looks like on the clipboard.
 tag_copy_text :: proc(r: Tag_Row) -> string {
 	return fmt.tprintf("(%04X,%04X)  %s  %s = %s",
@@ -410,9 +439,10 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 		diag = s.inspector.diag,
 		has_diag = s.inspector.has_diag,
 		query = s.inspector.query,
+		selected = s.inspector.selected_row,
 	}
 
-	tabs := inspector_tabs(ctx, s.inspector.active_tab)
+	tabs := inspector_tabs(ctx, s.inspector.active_tab, len(snap.filtered))
 
 	body := rl.col(width = 0, height = 0, cross_align = .Stretch)
 	if s.inspector.active_tab == .Tags {
@@ -425,36 +455,73 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			rl.flex(1, rl.text_input(ctx, s.inspector.query, on_query,
 				id = rl.Widget_ID(0x7A99),
 				placeholder = "搜索 Tag / 关键字 / 值",
-				height = scl(24),
+				height = scl(26),
 				font_size = th.font.size_xs,
-				padding = {scl(6), scl(2)},
-				bg = th.color.surface,
+				padding = {scl(8), scl(2)},
+				bg = th.color.bg,
 				fg = th.color.fg,
 				border = th.color.border,
 				clear_button = true,
 			)),
 			rl.spacer(scl(INSPECTOR_INSET_X)),
 			width = 0,
-			height = scl(30),
+			height = scl(32),
 			cross_align = .Center,
-			spacing = scl(6),
 		)
+
+		// Copy confirmation: a tinted chip that fades after 2 s, instead
+		// of a green line that reads as another data row.
 		toast_view := rl.spacer(scl(0))
-		if s.inspector.toast != "" {
+		now_ms := time.tick_now()._nsec / 1_000_000
+		if s.inspector.toast != "" && toast_is_fresh(now_ms, s.inspector.toast_ms) {
+			chip := rl.col(
+				rl.text(fmt.tprintf("✓  %s", s.inspector.toast), th.color.success, th.font.size_xs),
+				width = 0, height = scl(20), padding = scl(6),
+				bg = th.color.surface, radius = th.radius.sm,
+			)
 			toast_view = rl.row(
 				rl.spacer(scl(INSPECTOR_INSET_X)),
-				rl.text(s.inspector.toast, th.color.success, th.font.size_xs),
-				width = 0, height = scl(20), cross_align = .Center,
+				rl.flex(1, chip),
+				rl.spacer(scl(INSPECTOR_INSET_X)),
+				width = 0, height = scl(26), cross_align = .Center,
 			)
 		}
+
+		header := rl.row(
+			rl.spacer(scl(INSPECTOR_INSET_X)),
+			rl.flex(TAG_COL_W, rl.text("TAG", th.color.fg_muted, th.font.size_xs)),
+			rl.flex(VR_COL_W, rl.text("VR", th.color.fg_muted, th.font.size_xs)),
+			rl.flex(KEYWORD_COL_W, rl.text("KEYWORD", th.color.fg_muted, th.font.size_xs)),
+			rl.flex(VALUE_COL_W, rl.text("VALUE", th.color.fg_muted, th.font.size_xs)),
+			width = 0,
+			height = scl(22),
+			spacing = scl(TAG_CELL_GAP),
+			cross_align = .Center,
+		)
+
+		list_view := rl.flex(1, rl.virtual_list(ctx, snap, len(snap.filtered),
+			scl(24), {300, 0},
+			inspector_row_view,
+			proc(st: ^Inspector_Snapshot, i: int) -> u64 { return u64(i) },
+			overscan = 8,
+			track_color = th.color.bg,
+			thumb_color = th.color.border,
+		))
+		if len(snap.filtered) == 0 {
+			list_view = rl.flex(1, rl.col(
+				rl.flex(1, rl.spacer(0)),
+				rl.row(rl.text("无匹配 Tag", th.color.fg_muted, th.font.size_sm),
+					width = 0, main_align = .Center),
+				rl.flex(1, rl.spacer(0)),
+				width = 0, height = 0,
+			))
+		}
+
 		body = rl.col(
 			search,
 			toast_view,
-			rl.flex(1, rl.virtual_list(ctx, snap, len(snap.filtered), scl(24), {300, 0},
-				inspector_row_view,
-				proc(st: ^Inspector_Snapshot, i: int) -> u64 { return u64(i) },
-				overscan = 8,
-			)),
+			header,
+			list_view,
 			width = 0,
 			height = 0,
 			cross_align = .Stretch,
@@ -469,6 +536,9 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 		rl.flex(1, body),
 		width = scl(inspector_width_of(s)),
 		height = 0,
+		// Own surface tint: the panel should read as chrome, not as
+		// another piece of the black viewport.
+		bg = rl.rgb(0x0E121A),
 		cross_align = .Stretch,
 	)
 }
@@ -476,35 +546,31 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 // inspector_tabs is the g4-a tab strip (DICOM Tags | 解码诊断). Each tab
 // is clickable and emits Set_Inspector_Tab; the active tab is in fight
 // primary text.
-inspector_tabs :: proc(ctx: ^rl.Ctx(Msg), active: Inspector_Tab) -> rl.View {
-	th := ctx.theme
-	tab := proc(ctx: ^rl.Ctx(Msg), label: string, idx: int, active: bool) -> rl.View {
-		t := ctx.theme
-		c := active ? t.color.primary : t.color.fg
-		// Active tab is a filled pill — no stacked child rects, which
-		// clipped the CJK glyphs. The fill and label share one cell so
-		// the Chinese renders at natural baseline.
+inspector_tabs :: proc(ctx: ^rl.Ctx(Msg), active: Inspector_Tab, row_count: int) -> rl.View {
+	tab := proc(ctx: ^rl.Ctx(Msg), label: string, idx: int, is_active: bool) -> rl.View {
+		th := ctx.theme
+		c := is_active ? th.color.fg : th.color.fg_muted
 		cell := rl.col(
-			rl.text(label, c, t.font.size_xs),
+			rl.flex(1, rl.row(
+				rl.text(label, c, th.font.size_xs),
+				width = 0, main_align = .Center, cross_align = .Center,
+			)),
+			// 2 px active underline, as in g4-a.
+			rl.col(width = 0, height = scl(2), bg = is_active ? th.color.primary : rl.Color{}),
 			width = 0,
-			height = 24,
-			padding = 4,
-			bg = active ? t.color.surface : t.color.bg,
-			cross_align = .Center,
+			height = scl(30),
+			bg = is_active ? th.color.surface : rl.Color{},
+			cross_align = .Stretch,
 		)
 		return rl.clickable(ctx, cell, Msg{kind = .Set_Inspector_Tab, row = idx})
 	}
 	return rl.row(
-		// Same inset as the tag rows, so "DICOM Tags" sits over the
-		// tag-id column instead of drifting right of it.
-		rl.spacer(scl(INSPECTOR_INSET_X)),
-		tab(ctx, "DICOM Tags", int(Inspector_Tab.Tags), active == .Tags),
-		tab(ctx, "解码诊断", int(Inspector_Tab.Diagnostics), active == .Diagnostics),
-		rl.flex(1, rl.spacer(0)),
+		rl.flex(1, tab(ctx, fmt.tprintf("DICOM Tags (%d)", row_count),
+			int(Inspector_Tab.Tags), active == .Tags)),
+		rl.flex(1, tab(ctx, "解码诊断", int(Inspector_Tab.Diagnostics), active == .Diagnostics)),
 		width = 0,
-		height = scl(28),
-		spacing = th.spacing.sm,
-		cross_align = .Center,
+		height = scl(30),
+		cross_align = .Stretch,
 	)
 }
 
@@ -549,6 +615,7 @@ Inspector_Snapshot :: struct {
 	diag:     Diagnostic,
 	has_diag: bool,
 	query:    string,
+	selected: int,
 }
 
 @(private)
@@ -560,16 +627,39 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 	r := st.rows[idx]
 
 	row_id := rl.Widget_ID(0x7A00 + u64(i))
+	hl := tag_row_highlight(i, rl.widget_hovered(ctx, row_id), st.selected, idx)
+	bg := rl.Color{}
+	switch hl {
+	case .Selected:
+		bg = th.color.selection
+		bg.a *= 0.8
+	case .Hover:
+		bg = th.color.elevated
+	case .Zebra:
+		bg = th.color.surface
+		bg.a *= 0.35
+	case .None:
+	}
+
+	// Fixed-width cells with ellipsis: keyword and value can no longer
+	// push each other out of the pane or collide with the scrollbar.
+	cell :: proc(t: ^rl.Theme, label: string, color: rl.Color, w: f32) -> rl.View {
+		return rl.col(
+			rl.text(label, color, t.font.size_xs, 0, 0, .Ellipsis),
+			width = w, height = 0, cross_align = .Stretch,
+		)
+	}
 	row := rl.row(
 		rl.spacer(scl(INSPECTOR_INSET_X)),
-		rl.text(fmt.tprintf("%04X,%04X", u16(r.tag >> 16), u16(r.tag & 0xFFFF)),
-			th.color.primary, th.font.size_xs),
-		rl.text(r.vr, th.color.warning, th.font.size_xs),
-		rl.text(r.keyword, th.color.fg_muted, th.font.size_xs),
-		rl.flex(1, rl.text(r.value, th.color.fg, th.font.size_xs)),
+		rl.flex(TAG_COL_W, cell(th, fmt.tprintf("%04X,%04X", u16(r.tag >> 16),
+			u16(r.tag & 0xFFFF)), th.color.primary, 0)),
+		rl.flex(VR_COL_W, cell(th, r.vr, th.color.warning, 0)),
+		rl.flex(KEYWORD_COL_W, cell(th, r.keyword, th.color.fg_muted, 0)),
+		rl.flex(VALUE_COL_W, cell(th, r.value, th.color.fg, 0)),
 		width = 0,
 		height = scl(24),
-		spacing = scl(14),
+		spacing = scl(TAG_CELL_GAP),
+		bg = bg,
 		cross_align = .Center,
 	)
 

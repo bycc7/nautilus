@@ -323,3 +323,23 @@ tag_double_click_sets_toast_and_clipboard :: proc(t: ^testing.T) {
 	s3, _ := update(s2, Msg{kind = .Tag_Row_Click, row = 0})
 	testing.expect_value(t, s3.inspector.toast, "已复制 SpecificCharacterSet")
 }
+
+// ---------------------------------------------------------------------------
+// Tag inspector style state (pure decisions).
+
+@(test)
+toast_freshness_window :: proc(t: ^testing.T) {
+	testing.expect(t, toast_is_fresh(1000, 1000))
+	testing.expect(t, toast_is_fresh(2999, 1000))
+	testing.expect(t, !toast_is_fresh(3000, 1000))
+	testing.expect(t, !toast_is_fresh(500, 1000)) // clock went backwards
+}
+
+@(test)
+tag_row_highlight_priority :: proc(t: ^testing.T) {
+	// Selected beats hover, hover beats zebra, zebra only on odd rows.
+	testing.expect_value(t, tag_row_highlight(3, true, 7, 7), Tag_Row_Highlight.Selected)
+	testing.expect_value(t, tag_row_highlight(3, true, 7, 8), Tag_Row_Highlight.Hover)
+	testing.expect_value(t, tag_row_highlight(3, false, -1, 8), Tag_Row_Highlight.Zebra)
+	testing.expect_value(t, tag_row_highlight(2, false, -1, 8), Tag_Row_Highlight.None)
+}

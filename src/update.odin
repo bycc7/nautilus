@@ -79,6 +79,9 @@ state_init :: proc() -> App_State {
 	}
 	s.layout = .Single
 	s.sidebar_open = true
+	// -1 = no row selected; 0 would highlight the first tag on launch.
+	s.inspector.selected_row = -1
+	s.inspector.tag_last_row = -1
 	decode_pool_init(&g_pool)
 	g_pool_ready = true
 	s.pool_ready = true
@@ -381,8 +384,11 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 				if ns.inspector.toast != "" do delete(ns.inspector.toast)
 				ns.inspector.toast = fmt.aprintf("已复制 %s", r.keyword)
 				ns.inspector.tag_last_row = -1
+				ns.inspector.toast_ms = now_ms
+				ns.inspector.selected_row = m.row
 			} else {
 				ns.inspector.tag_last_row = m.row
+				ns.inspector.selected_row = m.row
 				if ns.inspector.toast != "" {
 					delete(ns.inspector.toast)
 					ns.inspector.toast = ""
