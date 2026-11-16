@@ -111,6 +111,9 @@ App_State :: struct {
 
 	// M3 inspector: Tag list + decode diagnostics for the shown frame.
 	inspector: Inspector_State,
+	// inspector_w is the tag panel's width in unscaled units (0 = the
+	// design default). The divider drags it, clamped in ui_inspector.odin.
+	inspector_w: f32,
 	// inspector_frame is the frame the tag list was built from.
 	inspector_needs_refresh: bool,
 

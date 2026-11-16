@@ -410,6 +410,13 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		apply_viewport_delta(&ns, pending_delta)
 		pending_delta = {}
 	}
+	// Divider drag: the painter records the gesture, this folds it in.
+	if insp_drag_dirty {
+		insp_drag_dirty = false
+		if insp_drag.active {
+			ns.inspector_w = inspector_width_for_drag(insp_drag.start_w, insp_drag.dx)
+		}
+	}
 	return ns, {}
 }
 

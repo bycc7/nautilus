@@ -89,7 +89,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	// gesture did into `pending_delta`, but a drag produces no Msg of its
 	// own, and `update` is the only place that folds the delta into real
 	// state. Wake it so W/L / pan / zoom land the next frame.
-	if pending_delta.active {
+	if pending_delta.active || insp_drag_dirty {
 		rl.send(ctx, Msg{kind = .Noop})
 	}
 
@@ -118,6 +118,9 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		append(&panels, sidebar(ctx, s))
 	}
 	append(&panels, viewport)
+	if s.inspector.open {
+		append(&panels, inspector_divider(ctx, s))
+	}
 	if s.inspector.open {
 		append(&panels, inspector(ctx, s))
 	}

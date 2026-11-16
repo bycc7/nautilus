@@ -193,3 +193,30 @@ picker_result_wakes_update :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(s2.path, "CT_small.dcm"))
 	if s2.path != "" do delete(s2.path)
 }
+
+// ---------------------------------------------------------------------------
+// Right inspector panel: drag-to-resize with a hard maximum.
+
+@(test)
+inspector_width_defaults_and_clamps :: proc(t: ^testing.T) {
+	// A fresh session uses the design width (300 logical units).
+	testing.expect_value(t, inspector_width_of(App_State{}), 300.0)
+
+	// Dragging the divider left (dx < 0) widens the panel.
+	testing.expect_value(t, inspector_width_for_drag(300, -100), 400.0)
+	testing.expect_value(t, inspector_width_for_drag(300, 50), 250.0)
+
+	// Hard caps: never below the minimum, never above the maximum, no
+	// matter how far the pointer travels.
+	testing.expect_value(t, inspector_width_for_drag(300, 10_000), MIN_INSPECTOR_W)
+	testing.expect_value(t, inspector_width_for_drag(300, -10_000), MAX_INSPECTOR_W)
+	testing.expect_value(t, inspector_width_for_drag(MAX_INSPECTOR_W, -50), MAX_INSPECTOR_W)
+}
+
+@(test)
+inspector_drag_applies_and_clears :: proc(t: ^testing.T) {
+	s: App_State
+	s.inspector_w = 300
+	s.inspector_w = inspector_width_for_drag(s.inspector_w, -120)
+	testing.expect_value(t, s.inspector_w, 420.0)
+}

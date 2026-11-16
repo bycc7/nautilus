@@ -232,6 +232,86 @@ inspector_load_for :: proc(s: ^App_State, path: string) {
 	s.inspector.has_diag = true
 }
 
+// Inspector panel width, in unscaled units. The divider drags it within
+// [MIN, MAX]; the design default applies until the first drag.
+MIN_INSPECTOR_W :: 200
+MAX_INSPECTOR_W :: 560
+DEFAULT_INSPECTOR_W :: 300
+
+inspector_width_of :: proc(s: App_State) -> f32 {
+	return s.inspector_w > 0 ? s.inspector_w : DEFAULT_INSPECTOR_W
+}
+
+// inspector_width_for_drag applies a horizontal drag: the divider sits on
+// the panel's LEFT edge, so moving the pointer left (dx < 0) widens it.
+// Clamped hard at both ends.
+inspector_width_for_drag :: proc(start_w: f32, dx: f32) -> f32 {
+	return clamp(start_w - dx, MIN_INSPECTOR_W, MAX_INSPECTOR_W)
+}
+
+// Inspector_Drag is the divider gesture, written by the painter and
+// folded into state by update (the painter only ever sees a snapshot).
+Inspector_Drag :: struct {
+	active:  bool,
+	start_w: f32,
+	press_x: f32,
+	dx:      f32,
+}
+
+@(private)
+insp_drag: Inspector_Drag
+
+// insp_drag_dirty tells `view` to wake `update` while a drag is in flight.
+insp_drag_dirty: bool
+
+@(private)
+Divider_Payload :: struct {
+	input: rl.Input,
+	state: App_State,
+	theme: ^rl.Theme,
+}
+
+// inspector_divider is the grab handle between the viewport and the tag
+// panel. Painting is a hairline; the drag is what matters.
+inspector_divider :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
+	payload := new(Divider_Payload, context.temp_allocator)
+	payload^ = Divider_Payload{input = ctx.input^, state = s, theme = ctx.theme}
+	return rl.canvas(ctx, payload, paint_divider, width = scl(8), height = 0, min_h = 0)
+}
+
+@(private)
+paint_divider :: proc(payload: ^Divider_Payload, painter: rl.Canvas_Painter) {
+	p := payload
+	b := painter.bounds
+	th := p.theme
+	input := &p.input
+
+	inside := input.mouse_pos.x >= b.x && input.mouse_pos.x < b.x + b.w &&
+		input.mouse_pos.y >= b.y && input.mouse_pos.y < b.y + b.h
+
+	if inside && input.mouse_pressed[.Left] {
+		insp_drag = Inspector_Drag{
+			active  = true,
+			start_w = inspector_width_of(p.state),
+			press_x = input.mouse_pos.x,
+		}
+		insp_drag_dirty = true
+	}
+	if insp_drag.active && input.mouse_buttons[.Left] {
+		insp_drag.dx = input.mouse_pos.x - insp_drag.press_x
+		insp_drag_dirty = true
+	}
+	if insp_drag.active && !input.mouse_buttons[.Left] {
+		insp_drag.active = false
+		insp_drag_dirty = true
+	}
+
+	// Hairline, brighter while hovered or dragging.
+	hot := inside || insp_drag.active
+	col := hot ? th.color.primary : th.color.border
+	rl.draw_rect(painter.r, {b.x + b.w * 0.5 - 0.5, b.y, 1, b.h}, col)
+}
+
 // inspector renders the right-hand pane per design g1-a: a tab strip,
 // a decode-diagnostic summary grid, then the four-column tag table.
 inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
@@ -277,7 +357,7 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	return rl.col(
 		tabs,
 		rl.flex(1, body),
-		width = scl(300),
+		width = scl(inspector_width_of(s)),
 		height = 0,
 		cross_align = .Stretch,
 	)
