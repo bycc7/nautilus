@@ -277,7 +277,7 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	return rl.col(
 		tabs,
 		rl.flex(1, body),
-		width = 300,
+		width = scl(300),
 		height = 0,
 		cross_align = .Stretch,
 	)
@@ -309,7 +309,7 @@ inspector_tabs :: proc(ctx: ^rl.Ctx(Msg), active: Inspector_Tab) -> rl.View {
 		tab(ctx, "解码诊断", int(Inspector_Tab.Diagnostics), active == .Diagnostics),
 		rl.flex(1, rl.spacer(0)),
 		width = 0,
-		height = 28,
+		height = scl(28),
 		padding = th.spacing.sm,
 		spacing = th.spacing.sm,
 		cross_align = .Center,
@@ -374,7 +374,7 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 		rl.text(r.keyword, th.color.fg_muted, th.font.size_xs),
 		rl.flex(1, rl.text(r.value, th.color.fg, th.font.size_xs)),
 		width = 0,
-		height = 22,
+		height = scl(22),
 		padding = th.spacing.xs,
 		spacing = th.spacing.xs,
 		cross_align = .Center,

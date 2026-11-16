@@ -80,7 +80,9 @@ multi_viewport_slots_follow_series_order :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(s.flips[0].frames), 2)
 	testing.expect_value(t, len(s.flips[1].frames), 2)
 	testing.expect_value(t, len(s.flips[2].frames), 2)
-	testing.expect_value(t, len(s.flips[3].frames), 0)
+	// The 4th pane wraps to the first series (see assign_slots): growing
+	// the layout must never leave a hint-only pane behind.
+	testing.expect_value(t, len(s.flips[3].frames), 2)
 
 	// Slot 0 is series 2.0: its entries must page in InstanceNumber order.
 	e := s.flips[0].frames
@@ -112,9 +114,11 @@ apply_viewport_delta_persists_drag_state :: proc(t: ^testing.T) {
 
 	dv := Viewport_Delta{
 		vp = 0, active = true,
+		wl_drag = true,
 		window = {center = 120, width = 260, valid_window = true},
 		wl_origin_w = 400, wl_origin_l = 40,
-		pan = {50, -30}, zoomed = true, zoom = 2,
+		pan_drag = true, pan = {50, -30},
+		zoomed = true, zoom = 2,
 	}
 	applied := apply_viewport_delta(&s, dv)
 	testing.expect(t, applied, "delta for live viewport applies")

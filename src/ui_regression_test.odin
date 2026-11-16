@@ -1,0 +1,130 @@
+package nautilus
+
+// Regression tests for the six reported issues:
+//   5. wheel scroll zeroed W/L (image turned white) — a zoom-only delta
+//      must not touch window or pan
+//   4. 2x2 left the bottom panes empty — assign_slots must fill every
+//      pane, wrapping the series list when it runs out
+//   2. frame rows show the SOP Instance UID with a middle ellipsis
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+
+@(test)
+zoom_only_delta_keeps_window_and_pan :: proc(t: ^testing.T) {
+	// A wheel zoom carries no W/L and no pan. The old apply wrote the
+	// delta's zero fields over live state, whitening the image.
+	s: App_State
+	s.viewports[0].window = {center = 40, width = 400, valid_window = true}
+	s.viewports[0].pan = {12, -8}
+	s.viewports[0].zoom = 1
+	s.viewports[0].has_tex = true
+
+	dv := Viewport_Delta{active = true, vp = 0, zoomed = true, zoom = 1.5}
+	testing.expect(t, apply_viewport_delta(&s, dv))
+	vp := &s.viewports[0]
+	testing.expect_value(t, vp.window.center, 40.0)
+	testing.expect_value(t, vp.window.width, 400.0)
+	testing.expect_value(t, vp.pan, [2]f32{12, -8})
+	testing.expect_value(t, vp.zoom, 1.5)
+	testing.expectf(t, vp.has_tex, "a zoom-only delta must not re-map the LUT")
+}
+
+@(test)
+wl_and_pan_flags_carry_their_fields :: proc(t: ^testing.T) {
+	// Only a flagged drag may move window / pan; unflagged fields of the
+	// same delta are ignored.
+	s: App_State
+	s.viewports[1].window = {center = 7, width = 70, valid_window = true}
+	s.viewports[1].pan = {5, 5}
+
+	dv := Viewport_Delta{
+		active = true, vp = 1,
+		wl_drag = true, window = {center = 9, width = 90, valid_window = true},
+		wl_origin_w = 70, wl_origin_l = 7,
+		pan_drag = true, pan = {-3, 4}, pan_base = {5, 5},
+	}
+	testing.expect(t, apply_viewport_delta(&s, dv))
+	testing.expect_value(t, s.viewports[1].window.center, 9.0)
+	testing.expect_value(t, s.viewports[1].window.width, 90.0)
+	testing.expect_value(t, s.viewports[1].pan, [2]f32{-3, 4})
+	testing.expectf(t, !s.viewports[1].has_tex, "window change invalidates texture")
+}
+
+@(test)
+assign_slots_fills_every_pane_by_wrapping :: proc(t: ^testing.T) {
+	// One series in a 2x2 layout: every pane gets that series bound, so
+	// growing the layout never leaves a hint-only pane behind.
+	tree := synth_tree_with_series(1, 3) // 1 series, 3 frames
+	defer study_tree_destroy(&tree)
+
+	s: App_State
+	s.layout = .Quad
+	s.has_tree = true
+	assign_slots(&s, &tree)
+
+	for vp in 0 ..< layout_count(.Quad) {
+		testing.expectf(t, len(s.flips[vp].frames) == 3,
+			"pane %d should wrap to the only series", vp)
+	}
+}
+
+@(test)
+assign_slots_distinct_series_still_fill_in_order :: proc(t: ^testing.T) {
+	tree := synth_tree_with_series(3, 2) // 3 series, 2 frames each
+	defer study_tree_destroy(&tree)
+
+	s: App_State
+	s.layout = .Quad
+	assign_slots(&s, &tree)
+
+	// First three panes take the three series; the fourth wraps to the
+	// first rather than staying empty.
+	for vp in 0 ..< 3 {
+		testing.expect_value(t, len(s.flips[vp].frames), 2)
+	}
+	testing.expect_value(t, len(s.flips[3].frames), 2)
+}
+
+@(test)
+middle_ellipsis_keeps_head_and_tail :: proc(t: ^testing.T) {
+	uid := "1.2.840.10008.5.1.4.1.1.7.999.123456"
+	out := middle_ellipsis(uid, 21)
+	testing.expect(t, len(out) <= 21)
+	testing.expect(t, strings.has_prefix(out, uid[:8]))
+	testing.expect(t, strings.has_suffix(out, uid[len(uid)-6:]))
+	testing.expect(t, strings.contains(out, "..."))
+
+	// Short strings pass through untouched.
+	testing.expect_value(t, middle_ellipsis("short", 21), "short")
+}
+
+// synth_tree_with_series builds a minimal owned tree: one study, `n_series`
+// series of `n_frames` frames each.
+synth_tree_with_series :: proc(n_series, n_frames: int) -> Study_Tree {
+	tree: Study_Tree
+	entries: [dynamic]Study_Entry
+	series: [dynamic]Series_Node
+
+	for si in 0 ..< n_series {
+		frames := make([]u32, n_frames)
+		for fi in 0 ..< n_frames {
+			append(&entries, Study_Entry{
+				study = 0, series = u32(si), instance = fi, pos = fi,
+			})
+			frames[fi] = u32(len(entries) - 1)
+		}
+		append(&series, Series_Node{
+			uid = fmt.aprintf("ser-%d", si),
+			number = si + 1,
+			frames = frames,
+		})
+	}
+
+	tree.entries = entries[:]
+	studies := make([]Study_Node, 1)
+	studies[0].series = series[:]
+	tree.studies = studies
+	return tree
+}

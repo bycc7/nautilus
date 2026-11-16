@@ -228,17 +228,24 @@ window_reset :: proc(vp: ^Viewport_Window, f: ^Cached_Frame) {
 apply_viewport_delta :: proc(s: ^App_State, d: Viewport_Delta) -> bool {
 	if !d.active || d.vp < 0 || d.vp >= MAX_VIEWPORTS do return false
 	vp := &s.viewports[d.vp]
-	window_changed := vp.window.width != d.window.width || vp.window.center != d.window.center
-	if window_changed {
-		vp.has_tex = false
+	// Each field applies only when its gesture carried it: a zoom-only
+	// delta (plain wheel) leaves window and pan alone. Writing the zero
+	// fields unconditionally is what whitened the image with W/L 0.
+	if d.wl_drag {
+		window_changed := vp.window.width != d.window.width || vp.window.center != d.window.center
+		if window_changed {
+			vp.has_tex = false
+		}
+		vp.window = d.window
+		// Keep the drag origins so a next-frame drag continues from here.
+		vp.wl_origin_w = d.wl_origin_w
+		vp.wl_origin_l = d.wl_origin_l
 	}
-	vp.window = d.window
-	// Keep the drag origins so a next-frame drag continues from here.
-	vp.wl_origin_w = d.wl_origin_w
-	vp.wl_origin_l = d.wl_origin_l
-	vp.pan = d.pan
-	vp.pan_from = d.pan_base
-	vp.pan_origin = d.pan_base
+	if d.pan_drag {
+		vp.pan = d.pan
+		vp.pan_from = d.pan_base
+		vp.pan_origin = d.pan_base
+	}
 	if d.zoomed {
 		vp.zoom = d.zoom
 	}

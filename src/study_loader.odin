@@ -27,6 +27,7 @@ TAG_INSTANCE_NUMBER :: d.Tag{0x0020, 0x0013}
 TAG_MODALITY :: d.Tag{0x0008, 0x0060}
 TAG_STUDY_DATE :: d.Tag{0x0008, 0x0020}
 TAG_SERIES_DESCRIPTION :: d.Tag{0x0008, 0x103E}
+TAG_SOP_INSTANCE_UID :: d.Tag{0x0008, 0x0018}
 TAG_PATIENT_NAME :: d.Tag{0x0010, 0x0010}
 TAG_PATIENT_ID :: d.Tag{0x0010, 0x0020}
 TAG_ROWS :: d.Tag{0x0028, 0x0010}
@@ -38,6 +39,9 @@ Study_Entry :: struct {
 	study:    u32, // index into Study_Tree.studies
 	series:   u32, // index into studies[study].series
 	instance: int,
+	// sop_uid is the frame's SOPInstanceUID (0008,0018) — the image
+	// identity the frame rows display.
+	sop_uid: string, // owned
 	// pos is the frame's index inside its series (0-based). The sidebar
 	// cursor and the progress bar read it; build_tree fills it last, after
 	// the per-series InstanceNumber sort has settled the order.
@@ -105,6 +109,7 @@ Series_Scan_Key :: struct {
 study_tree_destroy :: proc(t: ^Study_Tree) {
 	for e in t.entries {
 		if e.path != "" do delete(e.path)
+		if e.sop_uid != "" do delete(e.sop_uid)
 	}
 	for s in t.studies {
 		if s.uid != "" do delete(s.uid)
@@ -162,6 +167,7 @@ Scan_Result :: struct {
 	rows: int,
 	cols: int,
 	bits: int,
+	sop_uid: string,
 }
 
 // trim_value strips DICOM's space/NUL padding so grouping keys and labels
@@ -252,6 +258,7 @@ scan_one_file :: proc(doc: ^d.Document, path: string) -> Scan_Result {
 	r.description = strings.clone(read_str(doc, TAG_SERIES_DESCRIPTION))
 	r.patient_id = strings.clone(read_str(doc, TAG_PATIENT_ID))
 	r.patient_name = strings.clone(read_str(doc, TAG_PATIENT_NAME))
+	r.sop_uid = strings.clone(read_str(doc, TAG_SOP_INSTANCE_UID))
 	r.series_number = read_int(doc, TAG_SERIES_NUMBER)
 	r.instance_number = read_int(doc, TAG_INSTANCE_NUMBER)
 	r.rows = read_int(doc, TAG_ROWS)
@@ -497,6 +504,7 @@ build_tree :: proc(tree: ^Study_Tree, results: []Scan_Result) {
 			study = si,
 			series = gkey,
 			instance = r.instance_number,
+			sop_uid = strings.clone(r.sop_uid),
 		})
 		frame_counts[gkey] += 1
 	}

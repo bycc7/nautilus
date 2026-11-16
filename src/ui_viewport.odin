@@ -45,6 +45,8 @@ vp_pressed: int = -1
 Viewport_Delta :: struct {
 	active: bool,
 	vp:     int,
+	// wl_drag: this delta carries a W/L drag (window + origins valid).
+	wl_drag: bool,
 	// window is the live W/L; wl_origin_* are its pre-drag values.
 	window:      d.Render_Options,
 	wl_origin_w: f64,
@@ -52,6 +54,8 @@ Viewport_Delta :: struct {
 	// drag_from is the mouse position captured on the press frame; the
 	// W/L and pan deltas are measured against it.
 	drag_from: [2]f32,
+	// pan_drag: this delta carries a pan drag (pan + pan_base valid).
+	pan_drag: bool,
 	// pan is the live position; pan_base is the camera pan at press time.
 	pan:      [2]f32,
 	pan_base: [2]f32,
@@ -186,10 +190,30 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	rl.draw_rect(painter.r, b, rl.rgb(0x000000))
 
 	if frame == nil || p.state.status != .Ready {
-		msg := "Drop a DICOM file or folder here    Ctrl+O: file    Ctrl+D: folder"
-		if p.state.status == .Loading do msg = "Loading ..."
-		if p.state.status == .Failed do msg = "Cannot open file"
-		rl.draw_text(painter.r, msg, b.x + 24, b.y + 48, th.color.fg_muted, th.font.size_md)
+		// Column of centered hints (issue: was a single top-left line).
+		lines := [][2]string{
+			{"将 DICOM 文件或文件夹拖到此处", "md"},
+			{"", ""},
+			{"Ctrl+O 打开文件", "sm"},
+			{"Ctrl+D 打开目录", "sm"},
+			{"滚轮翻页 · Ctrl+滚轮缩放", "sm"},
+		}
+		if p.state.status == .Loading {
+			lines = [][2]string{{"正在加载 ...", "md"}}
+		} else if p.state.status == .Failed {
+			lines = [][2]string{{"无法打开文件", "md"}}
+		}
+		lh := th.font.size_md * 1.8
+		y := b.y + b.h * 0.5 - f32(len(lines)) * lh * 0.5
+		for line in lines {
+			if line[0] != "" {
+				size := th.font.size_sm
+				if line[1] == "md" do size = th.font.size_md
+				w, _ := rl.measure_text(painter.r, line[0], size)
+				rl.draw_text(painter.r, line[0], b.x + (b.w - w) * 0.5, y + lh * 0.75, th.color.fg_muted, size)
+			}
+			y += lh
+		}
 		return
 	}
 
@@ -230,7 +254,7 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 
 	// Outline the panel that keyboard and toolbar actions target.
 	if p.state.active {
-		edge := f32(2)
+		edge := scl(2)
 		rl.draw_rect(painter.r, {b.x, b.y, b.w, edge}, th.color.primary)
 		rl.draw_rect(painter.r, {b.x, b.y + b.h - edge, b.w, edge}, th.color.primary)
 		rl.draw_rect(painter.r, {b.x, b.y, edge, b.h}, th.color.primary)
@@ -287,6 +311,7 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	if p.input.mouse_pressed[.Right] && inside {
 		pending_delta.active = true
 		pending_delta.vp = p.state.index
+		pending_delta.wl_drag = true
 		pending_delta.window = vp.window
 		pending_delta.wl_origin_w = vp.window.width
 		pending_delta.wl_origin_l = vp.window.center
@@ -303,6 +328,7 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	if p.input.mouse_pressed[.Middle] && inside {
 		pending_delta.active = true
 		pending_delta.vp = p.state.index
+		pending_delta.pan_drag = true
 		pending_delta.pan = vp.pan
 		pending_delta.pan_base = vp.pan
 		pending_delta.drag_from = p.input.mouse_pos
@@ -311,7 +337,9 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		pending_delta.pan = pending_delta.pan_base + (p.input.mouse_pos - pending_delta.drag_from)
 	}
 
-	if inside && p.input.scroll.y != 0 {
+	// Ctrl+wheel zooms; a plain wheel pages the hovered series (view
+	// sends that Msg), and must not leak a window/pan write.
+	if inside && p.input.scroll.y != 0 && .Ctrl in p.input.modifiers {
 		pending_delta.active = true
 		pending_delta.vp = p.state.index
 		pending_delta.zoomed = true
@@ -331,24 +359,24 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	// 4-corner clinical HUD (g3-a) + bottom-right scale bar. Right-side
 	// texts are measured and anchored to the pane's right edge so they
 	// hug the corner at any pane size (2x2 panes are narrow).
-	pad := f32(12)
+	pad := scl(12)
 	tl := short_name(p.state.path)
-	rl.draw_text(painter.r, tl, b.x + pad, b.y + 20, th.color.fg, th.font.size_sm)
+	rl.draw_text(painter.r, tl, b.x + pad, b.y + scl(20), th.color.fg, th.font.size_sm)
 	tr := fmt.tprintf("%dx%d  %d-bit %v", frame.info.cols, frame.info.rows,
 		frame.info.bits_stored, frame.info.photometric)
 	trw, _ := rl.measure_text(painter.r, tr, th.font.size_sm)
-	rl.draw_text(painter.r, tr, b.x + b.w - trw - pad, b.y + 20, th.color.fg_muted, th.font.size_sm)
+	rl.draw_text(painter.r, tr, b.x + b.w - trw - pad, b.y + scl(20), th.color.fg_muted, th.font.size_sm)
 
 	bl := fmt.tprintf("W %.0f / L %.0f   %.2fx", vp.window.width, vp.window.center, vp.zoom)
 	if vp.probe_valid {
 		bl = fmt.tprintf("%s   (%d, %d) %.0f", bl, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
 	}
-	rl.draw_text(painter.r, bl, b.x + pad, b.y + b.h - 14, th.color.fg_muted, th.font.size_sm)
+	rl.draw_text(painter.r, bl, b.x + pad, b.y + b.h - scl(14), th.color.fg_muted, th.font.size_sm)
 
 	_, unit := measure_distance({0, 0}, {100, 0}, frame.pixel_spacing, frame.spacing_kind)
 	br := fmt.tprintf("100 px = %.1f %s",
 		(frame.spacing_kind != .None && frame.pixel_spacing[1] > 0) ? 100.0 * frame.pixel_spacing[1] : 100.0,
 		unit)
 	brw, _ := rl.measure_text(painter.r, br, th.font.size_sm)
-	rl.draw_text(painter.r, br, b.x + b.w - brw - pad, b.y + b.h - 14, th.color.fg_muted, th.font.size_sm)
+	rl.draw_text(painter.r, br, b.x + b.w - brw - pad, b.y + b.h - scl(14), th.color.fg_muted, th.font.size_sm)
 }

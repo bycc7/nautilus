@@ -14,7 +14,7 @@ tbtn :: proc(ctx: ^rl.Ctx(Msg), label: string, m: Msg, active: bool = false) -> 
 	fg := active ? th.color.primary : th.color.fg
 	body := rl.row(
 		rl.text(label, fg, th.font.size_xs),
-		height = 26,
+		height = scl(26),
 		padding = th.spacing.sm,
 		cross_align = .Center,
 	)
@@ -43,7 +43,7 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 		rl.flex(1, rl.spacer(0)),
 		tbtn(ctx, "标签面板", Msg{kind = .Toggle_Inspector}, s.inspector.open),
 		width = 0,
-		height = 40,
+		height = scl(40),
 		padding = th.spacing.sm,
 		spacing = th.spacing.xs,
 		cross_align = .Center,

@@ -46,20 +46,21 @@ layout_count :: proc(l: View_Layout) -> int {
 	return 1
 }
 
-// SIDEBAR_W is the tree column (design: 248 px). The empty state, the
-// header and the list all read it so the pane cannot drift between them.
-SIDEBAR_W :: 248
+// Pane width and row heights scale with the window (see ui_scale.odin);
+// the empty state, the header and the list all read the same proc so the
+// pane cannot drift between them.
+sidebar_w :: proc() -> f32 { return scl(248) }
 
-// ROW_W is the label budget inside one row: the column width minus the
+// row_w is the label budget inside one row: the column width minus the
 // row padding and the scrollbar gutter.
-ROW_W :: SIDEBAR_W - 24
+row_w :: proc() -> f32 { return sidebar_w() - scl(24) }
 
 // Row heights. `virtual_list` measures each row in variable-height mode,
-// so a frame row costs 20 px instead of the old flat 44.
-PATIENT_ROW_H :: 24
-STUDY_ROW_H :: 26
-SERIES_ROW_H :: 48
-FRAME_ROW_H :: 20
+// so a frame row costs a fraction of a series card.
+patient_row_h :: proc() -> f32 { return scl(24) }
+study_row_h :: proc() -> f32 { return scl(26) }
+series_row_h :: proc() -> f32 { return scl(48) }
+frame_row_h :: proc() -> f32 { return scl(20) }
 
 // sidebar_build_rows flattens the tree into renderable rows. Every series
 // is one card (modality badge, description, geometry, cursor, slice bar);
@@ -179,6 +180,16 @@ clipped_label :: proc(label: string, color: rl.Color, size, width: f32) -> rl.Vi
 	)
 }
 
+// middle_ellipsis shortens a long identifier by cutting its middle, so a
+// DICOM UID keeps both the (identifying) root and its tail: head +
+// "..." + tail, at most `max_chars` runes. Short input passes through.
+middle_ellipsis :: proc(s: string, max_chars: int) -> string {
+	if max_chars < 5 || len(s) <= max_chars do return s
+	tail_len := (max_chars - 3) / 2
+	head_len := max_chars - 3 - tail_len
+	return fmt.tprintf("%s...%s", s[:head_len], s[len(s) - tail_len:])
+}
+
 // series_progress maps the 0-based cursor to [0, 1] for the slice bar:
 // frame 0 is 0, the last frame is 1.
 series_progress :: proc(cursor, count: int) -> f32 {
@@ -234,7 +245,7 @@ sidebar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	if !s.has_tree {
 		// The viewport owns the one open-a-file hint; keep the column's
 		// width so the three-pane layout does not jump when a scan lands.
-		return rl.col(width = SIDEBAR_W)
+		return rl.col(width = sidebar_w())
 	}
 
 	snap := new(Sidebar_Snapshot, context.temp_allocator)
@@ -270,7 +281,7 @@ sidebar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			padding = th.spacing.sm,
 			cross_align = .Center,
 		),
-		rl.flex(1, rl.virtual_list(ctx, snap, len(s.rows), 0, {SIDEBAR_W, 0},
+		rl.flex(1, rl.virtual_list(ctx, snap, len(s.rows), 0, {sidebar_w(), 0},
 			sidebar_row_view,
 			proc(st: ^Sidebar_Snapshot, i: int) -> u64 { return sidebar_row_key(st.rows[i]) },
 			overscan = 6,
@@ -279,7 +290,7 @@ sidebar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			focusable = true,
 			reveal_row = s.selected_row,
 		)),
-		width = SIDEBAR_W,
+		width = sidebar_w(),
 		height = 0,
 		cross_align = .Stretch,
 	)
@@ -301,10 +312,16 @@ Sidebar_Snapshot :: struct {
 }
 
 // sidebar_row_bg resolves the row background in priority order: selection,
-// then the series on screen in the active panel, then hover.
+// then the series on screen in the active panel, then hover. `strong`
+// (frame rows) uses the full selection fill; headers and series cards use
+// a lighter tint of the same hue so the two highlight levels read apart.
 @(private)
-sidebar_row_bg :: proc(th: ^rl.Theme, selected, active, hovered: bool) -> rl.Color {
-	if selected || active do return th.color.selection
+sidebar_row_bg :: proc(th: ^rl.Theme, selected, active, hovered: bool, strong := true) -> rl.Color {
+	if selected || active {
+		c := th.color.selection
+		if !strong do c.a *= 0.45
+		return c
+	}
 	if hovered do return th.color.elevated
 	return {}
 }
@@ -312,7 +329,7 @@ sidebar_row_bg :: proc(th: ^rl.Theme, selected, active, hovered: bool) -> rl.Col
 @(private)
 sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl.View {
 	th := ctx.theme
-	if st == nil || i < 0 || i >= len(st.rows) do return rl.spacer(FRAME_ROW_H)
+	if st == nil || i < 0 || i >= len(st.rows) do return rl.spacer(frame_row_h())
 	row := st.rows[i]
 	selected := i == st.selected
 	id := sidebar_row_id(row)
@@ -320,14 +337,14 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 
 	switch row.kind {
 	case .Patient:
-		bg := sidebar_row_bg(th, selected, false, hov)
+		bg := sidebar_row_bg(th, selected, false, hov, strong = false)
 		body := rl.row(
-			clipped_label(row.label, th.color.fg, th.font.size_xs, ROW_W - 56),
+			clipped_label(row.label, th.color.fg, th.font.size_xs, row_w() - scl(56)),
 			rl.flex(1, rl.spacer(0)),
 			rl.text(fmt.tprintf("%d 检查", len(st.patients[row.patient].studies)),
 				th.color.fg_muted, th.font.size_xs),
 			width = 0,
-			height = PATIENT_ROW_H,
+			height = patient_row_h(),
 			padding = th.spacing.xs,
 			bg = bg,
 			radius = th.radius.sm,
@@ -336,15 +353,15 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 		return rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)
 
 	case .Study:
-		bg := sidebar_row_bg(th, selected, false, hov)
+		bg := sidebar_row_bg(th, selected, false, hov, strong = false)
 		study := &st.studies[row.study]
 		body := rl.row(
 			rl.spacer(th.spacing.xs),
-			clipped_label(row.label, th.color.fg_muted, th.font.size_xs, ROW_W - 64),
+			clipped_label(row.label, th.color.fg_muted, th.font.size_xs, row_w() - scl(64)),
 			rl.flex(1, rl.spacer(0)),
 			rl.text(fmt.tprintf("%d 幅", study.count), th.color.fg_muted, th.font.size_xs),
 			width = 0,
-			height = STUDY_ROW_H,
+			height = study_row_h(),
 			padding = th.spacing.xs,
 			bg = bg,
 			radius = th.radius.sm,
@@ -355,7 +372,7 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 	case .Series:
 		ser := &st.studies[row.study].series[row.series]
 		active := st.active_valid && st.active_study == row.study && st.active_series == row.series
-		bg := sidebar_row_bg(th, selected, active, hov)
+		bg := sidebar_row_bg(th, selected, active, hov, strong = false)
 		badge_color := th.color.fg_muted
 		switch ser.modality {
 		case "CT": badge_color = th.color.success
@@ -376,7 +393,7 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 		body := rl.col(
 			rl.row(
 				rl.text(ser.modality, badge_color, th.font.size_xs),
-				clipped_label(row.label, title_color, th.font.size_xs, ROW_W - 104),
+				clipped_label(row.label, title_color, th.font.size_xs, row_w() - scl(104)),
 				rl.flex(1, rl.spacer(0)),
 				rl.text(series_cursor_text(ser.cursor, len(ser.frames)), th.color.fg_muted, th.font.size_xs),
 				width = 0,
@@ -395,7 +412,7 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 			rl.progress(ctx, series_progress(ser.cursor, len(ser.frames)),
 				height = 3, color_bg = th.color.border, color_fill = th.color.primary),
 			width = 0,
-			height = SERIES_ROW_H - 2 * th.spacing.xs,
+			height = series_row_h() - 2 * th.spacing.xs,
 			spacing = 2,
 			cross_align = .Stretch,
 		)
@@ -403,7 +420,7 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 			toggle,
 			rl.flex(1, rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)),
 			width = 0,
-			height = SERIES_ROW_H,
+			height = series_row_h(),
 			padding = th.spacing.xs,
 			spacing = th.spacing.xs,
 			bg = bg,
@@ -416,14 +433,17 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 		entry := st.entries[row.entry]
 		color := selected ? th.color.on_primary : th.color.fg_muted
 		bg := sidebar_row_bg(th, selected, false, hov)
-		// Start of the name, not the path-tail `short_name` keeps for the
-		// status bar: the row elides the end it cannot fit.
-		label := fmt.tprintf("%d  %s", entry.instance, base_name(entry.path))
+		// The row shows the image identity: SOPInstanceUID, elided in the
+		// middle so root and tail both stay visible. Files without one
+		// fall back to the file name.
+		name := entry.sop_uid
+		if name == "" do name = base_name(entry.path)
+		label := middle_ellipsis(name, 30)
 		body := rl.row(
 			rl.spacer(th.spacing.md),
-			clipped_label(label, color, th.font.size_xs, ROW_W - 22),
+			clipped_label(label, color, th.font.size_xs, row_w() - scl(22)),
 			width = 0,
-			height = FRAME_ROW_H,
+			height = frame_row_h(),
 			padding = th.spacing.xs,
 			bg = bg,
 			radius = th.radius.sm,
@@ -431,5 +451,5 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 		)
 		return rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)
 	}
-	return rl.spacer(FRAME_ROW_H)
+	return rl.spacer(frame_row_h())
 }

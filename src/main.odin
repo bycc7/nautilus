@@ -50,6 +50,9 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	}
 
 	ensure_cjk_font(ctx.renderer)
+	// Derive the adaptive UI scale from the live window once, before any
+	// pane is built this frame.
+	apply_ui_scale(ctx.theme, ctx.window.platform.size_logical[1])
 
 	// Each panel and each Quad row must claim its share with flex:
 	// intrinsic-sized children leave the row's claimed space unused (the
@@ -83,7 +86,9 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		rl.send(ctx, Msg{kind = .Set_Active_Vp, vp = vp_pressed})
 		vp_pressed = -1
 	}
-	if ctx.input.scroll.y != 0 && vp_hover >= 0 {
+	// Plain wheel pages the hovered pane; Ctrl+wheel zooms (the painter
+	// folds that into a zoom delta), so keep the two gestures apart.
+	if ctx.input.scroll.y != 0 && vp_hover >= 0 && .Ctrl not_in ctx.input.modifiers {
 		dir := ctx.input.scroll.y < 0 ? Msg_Kind.Page_Next : Msg_Kind.Page_Prev
 		rl.send(ctx, Msg{kind = dir, vp = vp_hover})
 		rl.send(ctx, Msg{kind = .Set_Active_Vp, vp = vp_hover})

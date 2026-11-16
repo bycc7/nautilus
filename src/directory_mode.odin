@@ -177,23 +177,44 @@ toggle_series :: proc(s: ^App_State, row: int) {
 	s.selected_row = next
 }
 
-// assign_slots binds each layout panel to a series in sidebar (tree)
-// order: panel 0 shows the first series, panel 1 the second, and panels
-// beyond the series count stay empty. `tree` outlives the flips — the
-// frame lists are borrowed, not copied.
+// assign_slots binds every layout panel to a series in sidebar (tree)
+// order, wrapping back to the top when the series run out, so no pane of
+// the active layout sits empty behind the drop hint. `tree` outlives the
+// flips — the frame lists are borrowed, not copied.
 assign_slots :: proc(s: ^App_State, tree: ^Study_Tree) {
-	n := 0
+	// Collect the series in sidebar order once, then bind every pane by
+	// wrapping: with fewer series than panes (one series in 2x2 is the
+	// common case) the remaining panes re-bind from the top instead of
+	// sitting empty behind the drop hint.
 	total := layout_count(s.layout)
-	outer: for si in 0 ..< len(tree.studies) {
-		for ni in 0 ..< len(tree.studies[si].series) {
-			if n >= total do break outer
-			ser := &tree.studies[si].series[ni]
-			s.flips[n] = flip_init(ser.frames)
-			if len(ser.frames) > 0 {
-				s.flips[n].cursor = clamp(ser.cursor, 0, len(ser.frames) - 1)
+	count := 0
+	for si in 0 ..< len(tree.studies) {
+		count += len(tree.studies[si].series)
+	}
+	if count == 0 {
+		for i in 0 ..< MAX_VIEWPORTS do s.flips[i] = Flip_State{}
+		return
+	}
+
+	n := 0
+	for vp in 0 ..< total {
+		// Advance to the (vp mod count)-th series.
+		want := vp % count
+		idx := 0
+		outer: for si in 0 ..< len(tree.studies) {
+			for ni in 0 ..< len(tree.studies[si].series) {
+				if idx == want {
+					ser := &tree.studies[si].series[ni]
+					s.flips[vp] = flip_init(ser.frames)
+					if len(ser.frames) > 0 {
+						s.flips[vp].cursor = clamp(ser.cursor, 0, len(ser.frames) - 1)
+					}
+					break outer
+				}
+				idx += 1
 			}
-			n += 1
 		}
+		n += 1
 	}
 	for i in n ..< MAX_VIEWPORTS {
 		s.flips[i] = Flip_State{}
@@ -218,15 +239,18 @@ show_entry :: proc(s: ^App_State, entry: u32) {
 }
 
 show_entry_in :: proc(s: ^App_State, entry: u32, vp: int) {
-	fmt.eprintfln("SHOW vp=%d entry=%d pool=%v has_tree=%v", vp, entry, s.pool_ready, s.has_tree)
 	if !s.has_tree || entry >= u32(len(s.tree.entries)) do return
 	// Record where this series is now, so its card can show "36/172".
 	mark_cursor(&s.tree, entry)
 	path := s.tree.entries[entry].path
 
 	f := &s.flips[vp]
+	// Every display request gets a fresh generation, and the flip state
+	// records it: a result from an older request must not evict a newer
+	// frame. (Bumping only for the request used to strand the very first
+	// frame — seq 1 was submitted against request_seq 0 and rejected.)
+	f.request_seq += 1
 	seq := f.request_seq
-	if seq == 0 do seq = 1
 
 	key := Frame_Key{file = path, frame = 0}
 	if cached := frame_cache_get(&s.cache, key); cached != nil {
