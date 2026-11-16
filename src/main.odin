@@ -108,6 +108,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		rl.send(ctx, Msg{kind = .Set_Active_Vp, vp = vp_hover})
 	}
 	vp_hover = -1 // painters re-stamp it during this frame's draw
+	vp_cursor_valid = false // likewise: only valid while the pointer is inside
 
 	viewport := rl.flex(1, grid)
 
@@ -193,7 +194,13 @@ status_bar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	// An armed tool is a mode: say so, or the next left drag silently
 	// measures instead of adjusting the window.
 	if s.tool != .None {
-		name := s.tool == .Length ? "长度" : "角度"
+		name := "长度"
+		switch s.tool {
+		case .Length: name = "长度"
+		case .Angle:  name = "角度"
+		case .Erase:  name = "删除"
+		case .None:
+		}
 		text = fmt.tprintf("%s  ·  工具: %s (Esc 退出)", text, name)
 	}
 	return rl.col(
@@ -282,6 +289,7 @@ handle_key :: proc(ev: rl.Key_Event) -> Msg {
 	case .Tab: if ev.mods == {} do return Msg{kind = .Next_Viewport}
 	case .Space: if ev.mods == {} do return Msg{kind = .Toggle_Cine}
 	case .Escape: if ev.mods == {} do return Msg{kind = .Clear_Measure}
+	case .Delete: if ev.mods == {} do return Msg{kind = .Erase_Under_Cursor}
 	case .Up: if ev.mods == {} do return Msg{kind = .Cine_Faster}
 	case .Down: if ev.mods == {} do return Msg{kind = .Cine_Slower}
 	case:

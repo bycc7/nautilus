@@ -8,6 +8,7 @@ Tool :: enum u8 {
 	None,
 	Length,
 	Angle,
+	Erase, // click a drawing to remove it
 }
 
 // measure_press_wanted decides whether a left press starts a length drag:
@@ -22,6 +23,22 @@ measure_press_wanted :: proc(tool: Tool, left, shift: bool) -> bool {
 angle_press_wanted :: proc(tool: Tool, left, shift, ctrl: bool) -> bool {
 	if !left do return false
 	return tool == .Angle || (shift && ctrl)
+}
+
+// erase_press_wanted decides whether a left press deletes the drawing under
+// the pointer: either the Erase tool is armed, or Delete is held with the
+// pointer over a drawing (handled by the caller, which knows the hit).
+erase_press_wanted :: proc(tool: Tool, left: bool) -> bool {
+	return left && tool == .Erase
+}
+
+// label_drag_wanted decides whether a left press on a label starts moving
+// that label. Labels are only draggable when no measurement tool owns the
+// left button, so the two gestures never compete.
+label_drag_wanted :: proc(tool: Tool, left, shift, ctrl: bool) -> bool {
+	if !left do return false
+	if tool != .None do return false
+	return !shift && !ctrl
 }
 
 // tool_toggle turns a toolbar click into the next tool state: clicking the

@@ -60,6 +60,8 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 			s.tool == .Length),
 		tbtn(ctx, "角度", Msg{kind = .Set_Tool, row = int(Tool.Angle)}, 12,
 			s.tool == .Angle),
+		tbtn(ctx, "删除", Msg{kind = .Set_Tool, row = int(Tool.Erase)}, 13,
+			s.tool == .Erase),
 		rl.flex(1, rl.spacer(0)),
 		tbtn(ctx, "标签面板", Msg{kind = .Toggle_Inspector}, 9, s.inspector.open),
 		width = 0,

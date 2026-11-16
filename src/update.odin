@@ -52,6 +52,7 @@ Msg_Kind :: enum u8 {
 	Cine_Slower,
 	Clear_Measure,
 	Set_Tool,
+	Erase_Under_Cursor,
 	Noop,
 }
 
@@ -285,6 +286,15 @@ apply_viewport_delta :: proc(s: ^App_State, d: Viewport_Delta) -> bool {
 	if d.completed {
 		annotations_add(&vp.annotations, d.annotation)
 	}
+	if d.erase_requested {
+		annotations_remove(&vp.annotations, d.erase_index)
+	}
+	// Only a delta that actually carries a label drag may move a label.
+	// `label_index` defaults to 0, so testing it alone would reset the
+	// first label on every unrelated drag.
+	if d.label_dragging && d.label_index >= 0 && d.label_index < len(vp.annotations) {
+		vp.annotations[d.label_index].label_offset = d.label_offset
+	}
 	// Measurement/angle overlays live on the viewport: the painter works on
 	// a per-frame copy and folds its edits here.
 	if d.clear_in_progress {
@@ -449,11 +459,20 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 
 	case .Set_Tool:
 		// `row` carries the clicked Tool. Clicking the armed tool disarms.
-		ns.tool = tool_toggle(ns.tool, Tool(clamp(m.row, 0, int(Tool.Angle))))
+		ns.tool = tool_toggle(ns.tool, Tool(clamp(m.row, 0, int(Tool.Erase))))
 		if ns.tool != .None {
 			// Arm on the active panel: the tool applies to whichever pane
 			// the pointer is over, but the outline shows the target.
 			ns.active_vp = clamp(ns.active_vp, 0, layout_count(ns.layout) - 1)
+		}
+
+	case .Erase_Under_Cursor:
+		// Delete removes whatever drawing sits under the pointer, without
+		// arming a tool first.
+		if vp := vp_active(&ns); vp != nil {
+			if vp_cursor_valid && len(vp.annotations) > 0 {
+				annotations_delete_at(&vp.annotations, vp_cursor_image, erase_tolerance(vp))
+			}
 		}
 
 	case .Clear_Measure:

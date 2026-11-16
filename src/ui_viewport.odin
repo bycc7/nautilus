@@ -42,6 +42,13 @@ vp_hover: int = -1
 @(private)
 vp_pressed: int = -1
 
+// vp_cursor_image is the pointer in image space for the hovered panel, so
+// keyboard actions (Delete) can hit-test without a mouse event of their own.
+@(private)
+vp_cursor_image: [2]f64
+@(private)
+vp_cursor_valid: bool
+
 // Viewport_Delta carries the interactive drag result the painter hands
 // back: a W/L drag changes `window`, a middle-drag changes `pan`, a
 // scroll changes `zoom`. The application folds these into real
@@ -83,10 +90,31 @@ Viewport_Delta :: struct {
 	// clear_in_progress: the in-progress overlays are done and should be
 	// reset, so the next press starts a fresh drawing.
 	clear_in_progress: bool,
+	// erase_index: remove this drawing (>=0) from the viewport's list.
+	erase_index:     int,
+	erase_requested: bool,
+	// label_index / label_offset: the dragged label's new offset, in image
+	// space, so it keeps its place through zoom and pan. -1 means "no label
+	// drag": the zero value 0 would silently reset the first label, since
+	// every delta carries this field.
+	label_index:     int,
+	label_offset:    [2]f64,
+	label_dragging:  bool,
+	label_drag_done: bool,
 }
 
 @(private)
 pending_delta: Viewport_Delta
+
+// Label drag bookkeeping. Main thread only, like `pending_delta`: the
+// painter latches the grab here because a multi-frame gesture outlives the
+// per-frame delta.
+@(private)
+label_drag_index: int = -1
+@(private)
+label_drag_from: [2]f64
+@(private)
+label_drag_start: [2]f64
 
 // viewport_rect places the image in canvas-local pixels: contain-fit at
 // zoom 1, then zoom and pan. The quarter-turn swaps the fit box.
@@ -411,6 +439,8 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
 			vp.angle.hover = {f64(ix) + 0.5, f64(iy) + 0.5}
 			vp.angle.hover_valid = true
+			vp_cursor_image = vp.angle.hover
+			vp_cursor_valid = true
 		} else {
 			vp.angle.hover_valid = false
 		}
@@ -485,6 +515,66 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		}
 	}
 
+	// Erase tool: a click removes the drawing under the pointer. Delete key
+	// works too, via the same hit test (handled in update, which owns keys).
+	if inside && frame != nil && erase_press_wanted(p.state.tool, p.input.mouse_pressed[.Left]) {
+		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
+			pt := [2]f64{f64(ix) + 0.5, f64(iy) + 0.5}
+			for i := len(vp.annotations) - 1; i >= 0; i -= 1 {
+				if annotation_hit(vp.annotations[i], pt, erase_tolerance(vp)) {
+					pending_delta.active = true
+					pending_delta.vp = p.state.index
+					pending_delta.erase_requested = true
+					pending_delta.erase_index = i
+					break
+				}
+			}
+		}
+	}
+
+	// Label drag: with no tool armed, pressing on a label moves it. The
+	// offset is kept in image space so the text stays beside the drawing.
+	// `label_grabbed` makes the W/L gesture stand down this frame: a bare
+	// left press otherwise starts a window drag at the same moment, which
+	// is what made a label drag change the window instead.
+	label_grabbed := false
+	if inside && frame != nil &&
+	   label_drag_wanted(p.state.tool, p.input.mouse_pressed[.Left],
+		.Shift in p.input.modifiers, .Ctrl in p.input.modifiers) {
+		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
+			pt := [2]f64{f64(ix) + 0.5, f64(iy) + 0.5}
+			for i := len(vp.annotations) - 1; i >= 0; i -= 1 {
+				if annotation_label_hit(vp, b, vp.annotations[i], pt, th.font.size_sm) {
+					label_drag_index = i
+					label_drag_from = pt
+					label_drag_start = vp.annotations[i].label_offset
+					label_grabbed = true
+					break
+				}
+			}
+		}
+	}
+	if label_drag_index >= 0 && label_drag_index < len(vp.annotations) {
+		label_grabbed = true
+		if p.input.mouse_buttons[.Left] {
+			if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
+				off := label_offset_after_drag(label_drag_start, label_drag_from,
+					{f64(ix) + 0.5, f64(iy) + 0.5})
+				vp.annotations[label_drag_index].label_offset = off
+				pending_delta.active = true
+				pending_delta.vp = p.state.index
+				pending_delta.label_dragging = true
+				pending_delta.label_index = label_drag_index
+				pending_delta.label_offset = off
+			}
+		} else {
+			label_drag_index = -1
+			pending_delta.active = true
+			pending_delta.vp = p.state.index
+			pending_delta.label_drag_done = true
+		}
+	}
+
 	// Measurement/angle edits are produced by the painter, which only holds
 	// a per-frame copy; fold them back or they vanish next frame. `active`
 	// must be set: update only applies the delta when it is, which is why
@@ -507,7 +597,8 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	// the delta after every fold, so a hold frame that consulted only the
 	// delta saw a zeroed origin and dropped the gesture — the reason right
 	// -drag W/L never moved either.
-	if wl_press_wanted(p.input.mouse_pressed[.Right], p.input.mouse_pressed[.Left],
+	if !label_grabbed &&
+	   wl_press_wanted(p.input.mouse_pressed[.Right], p.input.mouse_pressed[.Left],
 		.Shift in p.input.modifiers, p.state.tool) && inside {
 		pending_delta.active = true
 		pending_delta.vp = p.state.index
@@ -517,7 +608,8 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		pending_delta.wl_origin_l = vp.window.center
 		pending_delta.drag_from = p.input.mouse_pos
 	}
-	if wl_hold_wanted(p.input.mouse_buttons[.Right], p.input.mouse_buttons[.Left],
+	if !label_grabbed &&
+	   wl_hold_wanted(p.input.mouse_buttons[.Right], p.input.mouse_buttons[.Left],
 		.Shift in p.input.modifiers, p.state.tool) && vp.wl_origin_w != 0 {
 		dx := p.input.mouse_pos.x - vp.wl_drag_origin.x
 		dy := p.input.mouse_pos.y - vp.wl_drag_origin.y
@@ -596,8 +688,10 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 			rl.draw_line(painter.r, a, c, 1.5, th.color.primary, true)
 			if measure_label_wanted(ann.value, ann.unit) {
 				label := fmt.tprintf("%.1f %s", ann.value, ann.unit)
-				rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6,
-					(a.y + c.y) * 0.5 - 6, th.color.primary, th.font.size_sm)
+				anchor := annotation_label_anchor(ann)
+				la := to_canvas(vp, b, anchor)
+				rl.draw_text(painter.r, label, la.x + label_pad_x, la.y - label_pad_y,
+					th.color.primary, th.font.size_sm)
 			}
 		case .Angle:
 			pa := to_canvas(vp, b, ann.a)
@@ -606,7 +700,9 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 			rl.draw_line(painter.r, pa, pb, 1.5, th.color.warning, true)
 			rl.draw_line(painter.r, pb, pc, 1.5, th.color.warning, true)
 			label := fmt.tprintf("%.1f\u00b0", ann.deg)
-			rl.draw_text(painter.r, label, pb.x + 8, pb.y - 8,
+			anchor := annotation_label_anchor(ann)
+			la := to_canvas(vp, b, anchor)
+			rl.draw_text(painter.r, label, la.x + label_pad_x, la.y - label_pad_y,
 				th.color.warning, th.font.size_sm)
 		}
 	}
