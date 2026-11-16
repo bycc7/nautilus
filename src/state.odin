@@ -9,6 +9,17 @@ package nautilus
 
 import d "../vendor/dicom"
 
+// Measurement is the length overlay: two image-space endpoints, the
+// honest unit, and whether it is currently being dragged.
+Measurement :: struct {
+	active: bool,
+	from:   [2]f64,
+	to:     [2]f64,
+	shown:  bool,
+	value:  f64,
+	unit:   string,
+}
+
 Viewport_Window :: struct {
 	tex_name: string, // "nautilus://vp/0/full"
 	tex_w:    u32,
@@ -41,12 +52,7 @@ Viewport_Window :: struct {
 	pan_from:       [2]f32,
 
 	// Measurement overlay (image-space endpoints, honest units).
-	measure_active: bool,
-	measure_from:   [2]f64,
-	measure_to:     [2]f64,
-	measure_shown:  bool,
-	measure_value:  f64,
-	measure_unit:   string,
+	measure: Measurement,
 
 	// Three-click angle tool (Ctrl+Shift+Left).
 	angle: Angle_State,
@@ -62,6 +68,9 @@ Load_Status :: enum {
 App_State :: struct {
 	path:   string,
 	status: Load_Status,
+	// Cine playback (Space / toolbar). Lives on the app so the timer
+	// outlives frames; the series it drives is the active viewport's flip.
+	cine: Cine_State,
 	err:    string,
 	// last_dir is the directory of the most recent successful open; the
 	// file dialog starts there instead of the home directory, which

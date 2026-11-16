@@ -46,6 +46,11 @@ Msg_Kind :: enum u8 {
 	Tag_Row_Click,
 	Set_Inspector_Tab,
 	Handle_Drop,
+	Toggle_Cine,
+	Cine_Tick,
+	Cine_Faster,
+	Cine_Slower,
+	Clear_Measure,
 	Noop,
 }
 
@@ -271,6 +276,10 @@ apply_viewport_delta :: proc(s: ^App_State, d: Viewport_Delta) -> bool {
 	if d.zoomed {
 		vp.zoom = d.zoom
 	}
+	// Measurement/angle overlays live on the viewport: the painter works on
+	// a per-frame copy and folds its edits here.
+	vp.measure = d.measure
+	vp.angle = d.angle
 	return true
 }
 
@@ -342,6 +351,7 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 			delete(path)
 			return ns, cmd
 		}
+
 
 	case .Select_Row:
 		select_row(&ns, m.row)
@@ -419,6 +429,40 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 			ns.inspector.active_tab = tab
 		}
 
+	case .Toggle_Cine:
+		cine_toggle(&ns.cine)
+		if ns.cine.playing do cine_mark_advanced(&ns.cine, now_ms())
+
+	case .Clear_Measure:
+		// Esc: drop this viewport's length and angle overlays. Measurements
+		// are per-panel, so the active one is the only sensible target.
+		if vp := vp_active(&ns); vp != nil {
+			vp.measure = {}
+			vp.angle = {}
+		}
+
+	case .Cine_Faster:
+		cine_set_fps(&ns.cine, ns.cine.fps + 2)
+
+	case .Cine_Slower:
+		cine_set_fps(&ns.cine, ns.cine.fps - 2)
+
+	case .Cine_Tick:
+		ns.cine.armed = false
+		if !ns.cine.playing do break
+		// Playback loops: unlike the wheel (which clamps at the ends), cine
+		// wraps to the first frame so a short series keeps rolling. The
+		// decode is issued the same way paging does it.
+		if st := cine_target(&ns); st != nil {
+			next := cine_next_cursor(st)
+			if next != st.cursor {
+				st.cursor = next
+				st.dir = .Forward
+				st.request_seq += 1
+				show_entry_in(&ns, st.frames[next], ns.active_vp)
+			}
+		}
+
 	case .Handle_Drop:
 		// The path itself is already parked in `dropped_slot`.
 	case .Noop:
@@ -458,6 +502,13 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		if insp_drag.active {
 			ns.inspector_w = inspector_width_for_drag(insp_drag.start_w, insp_drag.dx)
 		}
+	}
+	// Cine: keep exactly one tick in flight while playing. Arming here (not
+	// at each entry point) means every way playback can start - Space, the
+	// toolbar, auto-start after a scan - gets a timer, and none doubles up.
+	if ns.cine.playing && !ns.cine.armed {
+		ns.cine.armed = true
+		return ns, rl.cmd_delay(cine_interval_s(&ns.cine), Msg{kind = .Cine_Tick})
 	}
 	return ns, {}
 }

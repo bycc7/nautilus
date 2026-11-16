@@ -459,3 +459,75 @@ fragment_rows_report_offsets_and_roles :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(rows[1].length, "184,312"))
 	testing.expect_value(t, rows[4].role, "… 省略 2 个分片")
 }
+
+// ---------------------------------------------------------------------------
+// Cine playback state machine.
+
+@(test)
+cine_starts_stops_and_advances :: proc(t: ^testing.T) {
+	c: Cine_State
+	testing.expect(t, !cine_playing(&c))
+	cine_toggle(&c)
+	testing.expect(t, cine_playing(&c))
+	testing.expect_value(t, c.fps, DEFAULT_CINE_FPS)
+
+	// One interval advances one frame; before the interval nothing moves.
+	testing.expect(t, !cine_should_advance(&c, 10))
+	cine_mark_advanced(&c, 10)
+	iv := cine_interval_ms(&c)
+	testing.expect(t, !cine_should_advance(&c, 10 + iv - 1))
+	testing.expect(t, cine_should_advance(&c, 10 + iv))
+	cine_mark_advanced(&c, 10 + iv)
+
+	cine_toggle(&c)
+	testing.expect(t, !cine_playing(&c))
+}
+
+@(test)
+cine_fps_clamped_and_interval :: proc(t: ^testing.T) {
+	c: Cine_State
+	cine_toggle(&c)
+	cine_set_fps(&c, 1000)
+	testing.expect_value(t, c.fps, MAX_CINE_FPS)
+	cine_set_fps(&c, 0)
+	testing.expect_value(t, c.fps, MIN_CINE_FPS)
+	cine_set_fps(&c, 12)
+	testing.expect_value(t, cine_interval_ms(&c), 83) // 1000/12 rounded
+}
+
+@(test)
+cine_step_wraps_at_series_end :: proc(t: ^testing.T) {
+	frames := []u32{10, 11, 12}
+	st := flip_init(frames)
+	st.cursor = 2
+	testing.expect_value(t, cine_next_cursor(&st), 0) // wraps to the first
+	st.cursor = 0
+	testing.expect_value(t, cine_next_cursor(&st), 1)
+	// An empty series has nowhere to go.
+	empty := flip_init(nil)
+	testing.expect_value(t, cine_next_cursor(&empty), 0)
+}
+
+// ---------------------------------------------------------------------------
+// Measurements must survive the frame (the painter only owns a snapshot).
+
+@(test)
+measurement_state_persists_across_frames :: proc(t: ^testing.T) {
+	s: App_State
+	s.viewports[0].measure.from = {1, 2}
+	s.viewports[0].measure.to = {3, 4}
+	s.viewports[0].measure.shown = true
+	s.viewports[0].measure.value = 5
+	s.viewports[0].measure.unit = "mm"
+	s.viewports[0].angle = Angle_State{count = 3, shown = true, deg = 42}
+
+	// The painter folds its snapshot back; nothing is lost.
+	dv := Viewport_Delta{active = true, vp = 0, measure = s.viewports[0].measure,
+		angle = s.viewports[0].angle}
+	testing.expect(t, apply_viewport_delta(&s, dv))
+	testing.expect(t, s.viewports[0].measure.shown)
+	testing.expect_value(t, s.viewports[0].measure.value, 5.0)
+	testing.expect_value(t, s.viewports[0].measure.unit, "mm")
+	testing.expect_value(t, s.viewports[0].angle.count, 3)
+	testing.expect_value(t, s.viewports[0].angle.deg, 42.0)
+}

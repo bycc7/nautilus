@@ -68,6 +68,11 @@ Viewport_Delta :: struct {
 	pan_base: [2]f32,
 	zoomed:   bool,
 	zoom:     f32,
+	// measure / angle carry the painter's overlay edits: the painter only
+	// ever holds a snapshot, so a finished measurement must be folded back
+	// or it vanishes on the next frame.
+	measure: Measurement,
+	angle:   Angle_State,
 }
 
 @(private)
@@ -385,28 +390,33 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	if inside && p.input.mouse_pressed[.Left] && .Shift in p.input.modifiers &&
 	   .Ctrl not_in p.input.modifiers && frame != nil {
 		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			vp.measure_active = true
-			vp.measure_shown = false
-			vp.measure_from = {f64(ix) + 0.5, f64(iy) + 0.5}
-			vp.measure_to = vp.measure_from
+			vp.measure.active = true
+			vp.measure.shown = false
+			vp.measure.from = {f64(ix) + 0.5, f64(iy) + 0.5}
+			vp.measure.to = vp.measure.from
 		}
 	}
-	if vp.measure_active && !p.input.mouse_buttons[.Left] {
-		vp.measure_active = false
+	if vp.measure.active && !p.input.mouse_buttons[.Left] {
+		vp.measure.active = false
 		if frame != nil {
-			vp.measure_value, vp.measure_unit = measure_distance(
-				vp.measure_from, vp.measure_to, frame.pixel_spacing, frame.spacing_kind)
-			vp.measure_shown = true
+			vp.measure.value, vp.measure.unit = measure_distance(
+				vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
+			vp.measure.shown = true
 		}
 	}
-	if vp.measure_active {
+	if vp.measure.active {
 		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			vp.measure_to = {f64(ix) + 0.5, f64(iy) + 0.5}
-			vp.measure_shown = true
-			vp.measure_value, vp.measure_unit = measure_distance(
-				vp.measure_from, vp.measure_to, frame.pixel_spacing, frame.spacing_kind)
+			vp.measure.to = {f64(ix) + 0.5, f64(iy) + 0.5}
+			vp.measure.shown = true
+			vp.measure.value, vp.measure.unit = measure_distance(
+				vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
 		}
 	}
+
+	// Measurement/angle edits are produced by the painter, which only holds
+	// a per-frame copy; fold them back or they vanish next frame.
+	pending_delta.measure = vp.measure
+	pending_delta.angle = vp.angle
 
 	// W/L and pan drags fold into pending_delta (this `vp` is a per-frame
 	// copy — mutating it would be thrown away); update applies the result
@@ -482,11 +492,11 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	}
 
 	// Measurement overlay: line + value at its midpoint.
-	if vp.measure_shown {
-		a := image_point_to_canvas(vp, b, {f32(vp.measure_from.x) - 0.5, f32(vp.measure_from.y) - 0.5})
-		c := image_point_to_canvas(vp, b, {f32(vp.measure_to.x) - 0.5, f32(vp.measure_to.y) - 0.5})
+	if vp.measure.shown {
+		a := image_point_to_canvas(vp, b, {f32(vp.measure.from.x) - 0.5, f32(vp.measure.from.y) - 0.5})
+		c := image_point_to_canvas(vp, b, {f32(vp.measure.to.x) - 0.5, f32(vp.measure.to.y) - 0.5})
 		rl.draw_line(painter.r, a, c, 1.5, th.color.primary, true)
-		label := fmt.tprintf("%.1f %s", vp.measure_value, vp.measure_unit)
+		label := fmt.tprintf("%.1f %s", vp.measure.value, vp.measure.unit)
 		rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6, (a.y + c.y) * 0.5 - 6,
 			th.color.primary, th.font.size_sm)
 	}

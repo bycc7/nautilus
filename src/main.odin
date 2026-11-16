@@ -273,6 +273,10 @@ handle_key :: proc(ev: rl.Key_Event) -> Msg {
 	case .S: if .Ctrl in ev.mods do return Msg{kind = .Toggle_Sidebar}
 	case .L: if .Ctrl in ev.mods do return Msg{kind = .Layout_Cycle}
 	case .Tab: if ev.mods == {} do return Msg{kind = .Next_Viewport}
+	case .Space: if ev.mods == {} do return Msg{kind = .Toggle_Cine}
+	case .Escape: if ev.mods == {} do return Msg{kind = .Clear_Measure}
+	case .Up: if ev.mods == {} do return Msg{kind = .Cine_Faster}
+	case .Down: if ev.mods == {} do return Msg{kind = .Cine_Slower}
 	case:
 	}
 	return Msg{kind = .Noop}

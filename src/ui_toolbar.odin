@@ -50,6 +50,10 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 		tbtn(ctx, "翻转 V", Msg{kind = .Flip_V}, 6, vp_active(s).flip_v),
 		tbtn(ctx, "旋转", Msg{kind = .Rotate}, 7),
 		tbtn(ctx, "重置", Msg{kind = .Reset_Window}, 8),
+		// Cine: Space toggles it; the label carries the live fps so the
+		// playback rate is visible without a separate control.
+		tbtn(ctx, s.cine.playing ? fmt.tprintf("暂停 %d fps", s.cine.fps) : "播放",
+			Msg{kind = .Toggle_Cine}, 10, s.cine.playing),
 		rl.flex(1, rl.spacer(0)),
 		tbtn(ctx, "标签面板", Msg{kind = .Toggle_Inspector}, 9, s.inspector.open),
 		width = 0,
