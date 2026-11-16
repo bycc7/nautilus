@@ -276,7 +276,10 @@ Divider_Payload :: struct {
 inspector_divider :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	payload := new(Divider_Payload, context.temp_allocator)
 	payload^ = Divider_Payload{input = ctx.input^, state = s, theme = ctx.theme}
-	return rl.canvas(ctx, payload, paint_divider, width = scl(8), height = 0, min_h = 0)
+	// EW-resize cursor: the handle only ever moves horizontally, and the
+	// shape is the standard "this divider is draggable" cue.
+	return rl.canvas(ctx, payload, paint_divider,
+		width = scl(8), height = 0, min_h = 0, cursor = .EW_Resize)
 }
 
 @(private)
