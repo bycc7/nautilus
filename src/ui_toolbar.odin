@@ -34,6 +34,9 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 		rl.text("NAUTILUS", th.color.fg, th.font.size_sm),
 		tbtn(ctx, "打开文件", Msg{kind = .Open_Dialog}),
 		tbtn(ctx, "打开目录", Msg{kind = .Open_Directory}),
+		// Always visible: with the tree hidden this (or Ctrl+S) is the way
+		// back, since the tree's own collapse button goes with it.
+		tbtn(ctx, "序列树", Msg{kind = .Toggle_Sidebar}, s.sidebar_open),
 		tbtn(ctx, fmt.tprintf("布局 %s", layout_label), Msg{kind = .Layout_Cycle}),
 		tbtn(ctx, "反相", Msg{kind = .Invert}, vp_active(s).window.invert),
 		tbtn(ctx, "翻转 H", Msg{kind = .Flip_H}, vp_active(s).flip_h),

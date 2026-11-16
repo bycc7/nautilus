@@ -393,7 +393,7 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 		// Two sibling hit regions: the chevron toggles the frame list, the
 		// body selects and shows the series. Nested clickables would both
 		// fire on one click.
-		chevron := row.expanded ? "v" : ">"
+		chevron := row.expanded ? "▼" : "▶"
 		// The chevron shares the title line's 18 px band so it reads as
 		// part of the heading instead of floating at the card top.
 		toggle := rl.clickable(ctx,
@@ -466,31 +466,4 @@ sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl
 		return rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)
 	}
 	return rl.spacer(frame_row_h())
-}
-
-
-// sidebar_toggle_strip is the slim column between the tree and the
-// viewport: one small button, vertically centred, collapsed or not. It
-// keeps the pane one click away at every window size.
-sidebar_toggle_strip :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
-	th := ctx.theme
-	glyph := s.sidebar_open ? "<" : ">"
-	btn := rl.clickable(ctx,
-		rl.row(
-			rl.spacer(scl(4)),
-			rl.text(glyph, th.color.fg_muted, th.font.size_sm),
-			width = scl(18), height = scl(28),
-			cross_align = .Center,
-		),
-		Msg{kind = .Toggle_Sidebar},
-		id = rl.Widget_ID(0x51DE),
-	)
-	return rl.col(
-		rl.flex(1, rl.spacer(0)),
-		btn,
-		rl.flex(1, rl.spacer(0)),
-		width = scl(24),
-		height = 0,
-		cross_align = .Center,
-	)
 }
