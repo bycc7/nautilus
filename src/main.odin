@@ -119,7 +119,9 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		width = 0,
 		height = 0,
 		cross_align = .Stretch,
-		spacing = th.spacing.sm,
+		// Panes sit nearly flush: the image is the subject, the chrome is
+		// not. A hairline gap keeps the dark surfaces readable as panes.
+		spacing = scl(3),
 	)
 	toolbar_state := s // params are not addressable; topbar wants a pointer
 	return rl.col(
@@ -128,7 +130,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		status_bar(ctx, s),
 		width = 0,
 		height = 0,
-		padding = th.spacing.sm,
+		padding = 0,
 		cross_align = .Stretch,
 	)
 }
@@ -163,7 +165,8 @@ status_bar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	if text == "" && s.status_text != "" do text = s.status_text
 	return rl.col(
 		rl.text(text, th.color.fg_muted, th.font.size_sm),
-		padding = th.spacing.md,
+		// Shallow bar: a couple of pixels of breathing room, not a band.
+		padding = scl(4),
 	)
 }
 
