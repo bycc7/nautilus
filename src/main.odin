@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import rl "../vendor/skald"
+import sdl3 "vendor:sdl3"
 import d "../vendor/dicom"
 
 view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
@@ -30,12 +31,17 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		if path := modern_open_file(ctx.window.window); path != "" {
 			queue_dropped(path)
 			delete(path)
+			// Same reason as a real drop: update only runs on a Msg, so
+			// without this the parked path waits for someone else's
+			// message and the picker looks like it did nothing.
+			rl.send(ctx, Msg{kind = .Handle_Drop})
 		}
 	case .Folder:
 		dialog_request = .None
 		if path := modern_open_folder(ctx.window.window); path != "" {
 			queue_dropped_dir(path)
 			delete(path)
+			rl.send(ctx, Msg{kind = .Handle_Drop})
 		}
 	case .None:
 	}
@@ -201,6 +207,12 @@ main :: proc() {
 		start_path = fmt.aprintf("%s", args[1])
 	}
 	defer state_destroy(&g_start)
+
+	// SDL swallows the click that activates an unfocused window unless
+	// this hint is set: the first click on any toolbar button (or the
+	// canvas) would otherwise only bring the window forward, which read
+	// as "the buttons do nothing".
+	sdl3.SetHint(sdl3.HINT_MOUSE_FOCUS_CLICKTHROUGH, "1")
 
 	rl.run(rl.App(App_State, Msg){
 		title         = "Nautilus",

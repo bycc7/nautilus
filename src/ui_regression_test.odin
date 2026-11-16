@@ -180,3 +180,16 @@ sidebar_toggle_wiring :: proc(t: ^testing.T) {
 	s3, _ := update(s2, Msg{kind = .Toggle_Sidebar})
 	testing.expect_value(t, s3.sidebar_open, true)
 }
+
+@(test)
+picker_result_wakes_update :: proc(t: ^testing.T) {
+	// The picker parks its path and must also send a Msg: update only
+	// runs on messages, so without the wake-up the path sat unread and
+	// the toolbar buttons looked dead.
+	queue_dropped("D:/Odin/corpus_ext/CT_small.dcm")
+	s: App_State
+	s2, _ := update(s, Msg{kind = .Handle_Drop})
+	testing.expect_value(t, s2.status, Load_Status.Loading)
+	testing.expect(t, strings.has_suffix(s2.path, "CT_small.dcm"))
+	if s2.path != "" do delete(s2.path)
+}

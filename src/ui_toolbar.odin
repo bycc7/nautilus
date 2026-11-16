@@ -7,8 +7,13 @@ package nautilus
 import "core:fmt"
 import rl "../vendor/skald"
 
+// Toolbar button ids are explicit: auto-derived ids depend on builder
+// call order and can collide with other widgets (the canvas resolves one
+// per panel), and a collision makes the z-aware hit test drop the click.
+TB_ID_BASE :: 0x7B00
+
 @(private)
-tbtn :: proc(ctx: ^rl.Ctx(Msg), label: string, m: Msg, active: bool = false) -> rl.View {
+tbtn :: proc(ctx: ^rl.Ctx(Msg), label: string, m: Msg, id: int, active: bool = false) -> rl.View {
 	th := ctx.theme
 	bg := active ? th.color.surface : rl.rgb(0x131822)
 	fg := active ? th.color.primary : th.color.fg
@@ -16,9 +21,11 @@ tbtn :: proc(ctx: ^rl.Ctx(Msg), label: string, m: Msg, active: bool = false) -> 
 		rl.text(label, fg, th.font.size_xs),
 		height = scl(26),
 		padding = th.spacing.sm,
+		bg = bg,
+		radius = th.radius.sm,
 		cross_align = .Center,
 	)
-	return rl.clickable(ctx, body, m)
+	return rl.clickable(ctx, body, m, id = rl.Widget_ID(TB_ID_BASE + id))
 }
 
 topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
@@ -32,19 +39,19 @@ topbar :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State) -> rl.View {
 
 	return rl.row(
 		rl.text("NAUTILUS", th.color.fg, th.font.size_sm),
-		tbtn(ctx, "打开文件", Msg{kind = .Open_Dialog}),
-		tbtn(ctx, "打开目录", Msg{kind = .Open_Directory}),
+		tbtn(ctx, "打开文件", Msg{kind = .Open_Dialog}, 0),
+		tbtn(ctx, "打开目录", Msg{kind = .Open_Directory}, 1),
 		// Always visible: with the tree hidden this (or Ctrl+S) is the way
 		// back, since the tree's own collapse button goes with it.
-		tbtn(ctx, "序列树", Msg{kind = .Toggle_Sidebar}, s.sidebar_open),
-		tbtn(ctx, fmt.tprintf("布局 %s", layout_label), Msg{kind = .Layout_Cycle}),
-		tbtn(ctx, "反相", Msg{kind = .Invert}, vp_active(s).window.invert),
-		tbtn(ctx, "翻转 H", Msg{kind = .Flip_H}, vp_active(s).flip_h),
-		tbtn(ctx, "翻转 V", Msg{kind = .Flip_V}, vp_active(s).flip_v),
-		tbtn(ctx, "旋转", Msg{kind = .Rotate}),
-		tbtn(ctx, "重置", Msg{kind = .Reset_Window}),
+		tbtn(ctx, "缩略图", Msg{kind = .Toggle_Sidebar}, 2, s.sidebar_open),
+		tbtn(ctx, fmt.tprintf("布局 %s", layout_label), Msg{kind = .Layout_Cycle}, 3),
+		tbtn(ctx, "反相", Msg{kind = .Invert}, 4, vp_active(s).window.invert),
+		tbtn(ctx, "翻转 H", Msg{kind = .Flip_H}, 5, vp_active(s).flip_h),
+		tbtn(ctx, "翻转 V", Msg{kind = .Flip_V}, 6, vp_active(s).flip_v),
+		tbtn(ctx, "旋转", Msg{kind = .Rotate}, 7),
+		tbtn(ctx, "重置", Msg{kind = .Reset_Window}, 8),
 		rl.flex(1, rl.spacer(0)),
-		tbtn(ctx, "标签面板", Msg{kind = .Toggle_Inspector}, s.inspector.open),
+		tbtn(ctx, "标签面板", Msg{kind = .Toggle_Inspector}, 9, s.inspector.open),
 		width = 0,
 		height = scl(40),
 		padding = th.spacing.sm,

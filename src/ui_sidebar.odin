@@ -276,15 +276,6 @@ sidebar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			rl.flex(1, rl.spacer(0)),
 			rl.text(fmt.tprintf("%d · %d", len(s.tree.patients), series_total),
 				th.color.primary, th.font.size_xs),
-			rl.spacer(scl(4)),
-			// Same action as the edge strip; a full-height button here is
-			// the discoverable one.
-			rl.clickable(ctx,
-				rl.row(rl.text("<<", th.color.fg_muted, th.font.size_xs),
-					width = scl(26), height = scl(24), cross_align = .Center),
-				Msg{kind = .Toggle_Sidebar},
-				id = rl.Widget_ID(0x51DF),
-			),
 			width = 0,
 			height = 28,
 			padding = th.spacing.sm,
