@@ -190,8 +190,8 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	rl.draw_rect(painter.r, b, rl.rgb(0x000000))
 
 	if frame == nil || p.state.status != .Ready {
-		// Three hint lines in a block centred in the pane, each line
-		// left-aligned against the block so the keys stack readably.
+		// Three hint lines, each centred horizontally in the pane and the
+		// block centred vertically.
 		lines := []string{
 			"Ctrl+O 打开文件",
 			"Ctrl+D 打开目录",
@@ -204,15 +204,13 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		}
 		size := th.font.size_md
 		lh := size * 1.7
-		block_w := f32(0)
-		for line in lines {
-			w, _ := rl.measure_text(painter.r, line, size)
-			if w > block_w do block_w = w
-		}
-		x := b.x + (b.w - block_w) * 0.5
+		// Dimmer than muted text: the hint is chrome, not content.
+		dim := th.color.fg_muted
+		dim.a *= 0.6
 		y := b.y + b.h * 0.5 - f32(len(lines)) * lh * 0.5
 		for line in lines {
-			rl.draw_text(painter.r, line, x, y + lh * 0.75, th.color.fg_muted, size)
+			w, _ := rl.measure_text(painter.r, line, size)
+			rl.draw_text(painter.r, line, b.x + (b.w - w) * 0.5, y + lh * 0.75, dim, size)
 			y += lh
 		}
 		return
