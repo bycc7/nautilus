@@ -26,6 +26,9 @@ View_State :: struct {
 	frame:  ^Cached_Frame,
 	index:  int, // viewport slot this panel renders
 	active: bool, // this panel receives keyboard / toolbar actions
+	// has_tree: a directory is open, so an unbound pane is a layout slot
+	// rather than the app's initial state.
+	has_tree: bool,
 }
 
 // vp_hover / vp_pressed carry the panel the pointer is over (and last
@@ -178,6 +181,27 @@ probe_pixel :: proc(vp: ^Viewport_Window, frame: ^Cached_Frame, x, y: int) {
 	vp.probe_gray = g
 }
 
+// Pane_State is what one viewport panel should show. Pure so the
+// priority order (image > No Image > status text) is unit-tested.
+Pane_State :: enum u8 {
+	Image,
+	No_Image, // layout slot with no series bound
+	Loading,
+	Failed,
+	Hint, // nothing opened yet
+}
+
+pane_state :: proc(frame: ^Cached_Frame, status: Load_Status, has_tree: bool) -> Pane_State {
+	if frame != nil && status == .Ready do return .Image
+	switch status {
+	case .Loading: return .Loading
+	case .Failed:  return .Failed
+	case .Ready:   return .No_Image // live app, this pane has no series
+	case .Idle:
+	}
+	return has_tree ? .No_Image : .Hint
+}
+
 // paint_viewport is the canvas draw callback. The GPU upload happens
 // here because this is the only place with a renderer in scope.
 paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
@@ -189,7 +213,20 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 
 	rl.draw_rect(painter.r, b, rl.rgb(0x000000))
 
-	if frame == nil || p.state.status != .Ready {
+	st := pane_state(frame, p.state.status, p.state.has_tree)
+	switch st {
+	case .Image:
+		// fall through to the image path
+	case .No_Image:
+		label := "No Image"
+		size := th.font.size_md
+		dim := th.color.fg_muted
+		dim.a *= 0.6
+		w, _ := rl.measure_text(painter.r, label, size)
+		rl.draw_text(painter.r, label, b.x + (b.w - w) * 0.5, b.y + b.h * 0.5 + size * 0.35,
+			dim, size)
+		return
+	case .Loading, .Failed, .Hint:
 		// Three hint lines, each centred horizontally in the pane and the
 		// block centred vertically.
 		lines := []string{
@@ -197,9 +234,10 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 			"Ctrl+D 打开目录",
 			"将文件或文件夹拖到此处",
 		}
-		if p.state.status == .Loading {
+		#partial switch st {
+		case .Loading:
 			lines = []string{"正在加载 ..."}
-		} else if p.state.status == .Failed {
+		case .Failed:
 			lines = []string{"无法打开文件"}
 		}
 		size := th.font.size_md

@@ -136,6 +136,7 @@ vp_canvas :: proc(ctx: ^rl.Ctx(Msg), s: App_State, i: int) -> rl.View {
 			frame = s.vframes[i],
 			index = i,
 			active = i == s.active_vp,
+			has_tree = s.has_tree,
 		},
 		input = ctx.input^,
 		theme = ctx.theme,
@@ -149,6 +150,7 @@ status_bar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	snap := new(App_State, context.temp_allocator)
 	snap^ = s
 	text := describe_state(snap)
+	if text == "" && s.status_text != "" do text = s.status_text
 	return rl.col(
 		rl.text(text, th.color.fg_muted, th.font.size_sm),
 		padding = th.spacing.md,

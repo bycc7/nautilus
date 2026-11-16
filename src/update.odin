@@ -181,6 +181,9 @@ install_result :: proc(s: ^App_State, res: Load_Result) {
 	f := res.frame
 	s.frame = f
 	s.info = f.info
+	// The painter reads per-pane frames; a single-file load must land in
+	// the active pane too, or the pane would draw "No Image".
+	s.vframes[s.active_vp] = f
 	if s.last_dir != "" do delete(s.last_dir)
 	s.last_dir = strings.clone(filepath.dir(s.path) if s.path != "" else "")
 

@@ -53,9 +53,9 @@ wl_and_pan_flags_carry_their_fields :: proc(t: ^testing.T) {
 }
 
 @(test)
-assign_slots_fills_every_pane_by_wrapping :: proc(t: ^testing.T) {
-	// One series in a 2x2 layout: every pane gets that series bound, so
-	// growing the layout never leaves a hint-only pane behind.
+assign_slots_leaves_surplus_panes_empty :: proc(t: ^testing.T) {
+	// One series in a 2x2 layout: pane 0 binds it, panes 1-3 stay empty
+	// (their painter draws "No Image"). Panes never duplicate a series.
 	tree := synth_tree_with_series(1, 3) // 1 series, 3 frames
 	defer study_tree_destroy(&tree)
 
@@ -64,9 +64,10 @@ assign_slots_fills_every_pane_by_wrapping :: proc(t: ^testing.T) {
 	s.has_tree = true
 	assign_slots(&s, &tree)
 
-	for vp in 0 ..< layout_count(.Quad) {
-		testing.expectf(t, len(s.flips[vp].frames) == 3,
-			"pane %d should wrap to the only series", vp)
+	testing.expect_value(t, len(s.flips[0].frames), 3)
+	for vp in 1 ..< layout_count(.Quad) {
+		testing.expectf(t, len(s.flips[vp].frames) == 0,
+			"pane %d must stay unbound", vp)
 	}
 }
 
@@ -79,12 +80,11 @@ assign_slots_distinct_series_still_fill_in_order :: proc(t: ^testing.T) {
 	s.layout = .Quad
 	assign_slots(&s, &tree)
 
-	// First three panes take the three series; the fourth wraps to the
-	// first rather than staying empty.
+	// First three panes take the three series; the fourth stays empty.
 	for vp in 0 ..< 3 {
 		testing.expect_value(t, len(s.flips[vp].frames), 2)
 	}
-	testing.expect_value(t, len(s.flips[3].frames), 2)
+	testing.expect_value(t, len(s.flips[3].frames), 0)
 }
 
 @(test)
@@ -127,4 +127,22 @@ synth_tree_with_series :: proc(n_series, n_frames: int) -> Study_Tree {
 	studies[0].series = series[:]
 	tree.studies = studies
 	return tree
+}
+
+@(test)
+pane_state_priority :: proc(t: ^testing.T) {
+	f := new(Cached_Frame)
+	defer free(f)
+
+	// A decoded frame on a live app beats everything.
+	testing.expect_value(t, pane_state(f, .Ready, false), Pane_State.Image)
+	// Live app, pane unbound (2x2 with fewer series) -> No Image, never
+	// the opening hint.
+	testing.expect_value(t, pane_state(nil, .Ready, true), Pane_State.No_Image)
+	testing.expect_value(t, pane_state(nil, .Idle, true), Pane_State.No_Image)
+	// Nothing opened yet -> the three-line hint.
+	testing.expect_value(t, pane_state(nil, .Idle, false), Pane_State.Hint)
+	// Transient / failure states are their own text.
+	testing.expect_value(t, pane_state(nil, .Loading, false), Pane_State.Loading)
+	testing.expect_value(t, pane_state(nil, .Failed, false), Pane_State.Failed)
 }

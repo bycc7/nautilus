@@ -80,9 +80,9 @@ multi_viewport_slots_follow_series_order :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(s.flips[0].frames), 2)
 	testing.expect_value(t, len(s.flips[1].frames), 2)
 	testing.expect_value(t, len(s.flips[2].frames), 2)
-	// The 4th pane wraps to the first series (see assign_slots): growing
-	// the layout must never leave a hint-only pane behind.
-	testing.expect_value(t, len(s.flips[3].frames), 2)
+	// The 4th pane stays unbound: a pane never duplicates a series, and
+	// the painter marks it "No Image".
+	testing.expect_value(t, len(s.flips[3].frames), 0)
 
 	// Slot 0 is series 2.0: its entries must page in InstanceNumber order.
 	e := s.flips[0].frames

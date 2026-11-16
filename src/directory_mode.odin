@@ -177,44 +177,23 @@ toggle_series :: proc(s: ^App_State, row: int) {
 	s.selected_row = next
 }
 
-// assign_slots binds every layout panel to a series in sidebar (tree)
-// order, wrapping back to the top when the series run out, so no pane of
-// the active layout sits empty behind the drop hint. `tree` outlives the
-// flips — the frame lists are borrowed, not copied.
+// assign_slots binds panel N to the N-th series in sidebar (tree) order;
+// panels beyond the series count stay empty (their painter draws a
+// centred "No Image"). `tree` outlives the flips — the frame lists are
+// borrowed, not copied.
 assign_slots :: proc(s: ^App_State, tree: ^Study_Tree) {
-	// Collect the series in sidebar order once, then bind every pane by
-	// wrapping: with fewer series than panes (one series in 2x2 is the
-	// common case) the remaining panes re-bind from the top instead of
-	// sitting empty behind the drop hint.
-	total := layout_count(s.layout)
-	count := 0
-	for si in 0 ..< len(tree.studies) {
-		count += len(tree.studies[si].series)
-	}
-	if count == 0 {
-		for i in 0 ..< MAX_VIEWPORTS do s.flips[i] = Flip_State{}
-		return
-	}
-
 	n := 0
-	for vp in 0 ..< total {
-		// Advance to the (vp mod count)-th series.
-		want := vp % count
-		idx := 0
-		outer: for si in 0 ..< len(tree.studies) {
-			for ni in 0 ..< len(tree.studies[si].series) {
-				if idx == want {
-					ser := &tree.studies[si].series[ni]
-					s.flips[vp] = flip_init(ser.frames)
-					if len(ser.frames) > 0 {
-						s.flips[vp].cursor = clamp(ser.cursor, 0, len(ser.frames) - 1)
-					}
-					break outer
-				}
-				idx += 1
+	total := layout_count(s.layout)
+	outer: for si in 0 ..< len(tree.studies) {
+		for ni in 0 ..< len(tree.studies[si].series) {
+			if n >= total do break outer
+			ser := &tree.studies[si].series[ni]
+			s.flips[n] = flip_init(ser.frames)
+			if len(ser.frames) > 0 {
+				s.flips[n].cursor = clamp(ser.cursor, 0, len(ser.frames) - 1)
 			}
+			n += 1
 		}
-		n += 1
 	}
 	for i in n ..< MAX_VIEWPORTS {
 		s.flips[i] = Flip_State{}

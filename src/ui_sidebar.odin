@@ -319,7 +319,7 @@ Sidebar_Snapshot :: struct {
 sidebar_row_bg :: proc(th: ^rl.Theme, selected, active, hovered: bool, strong := true) -> rl.Color {
 	if selected || active {
 		c := th.color.selection
-		if !strong do c.a *= 0.45
+		if !strong do c.a *= 0.25
 		return c
 	}
 	if hovered do return th.color.elevated
