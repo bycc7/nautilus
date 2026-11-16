@@ -190,28 +190,29 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	rl.draw_rect(painter.r, b, rl.rgb(0x000000))
 
 	if frame == nil || p.state.status != .Ready {
-		// Column of centered hints (issue: was a single top-left line).
-		lines := [][2]string{
-			{"将 DICOM 文件或文件夹拖到此处", "md"},
-			{"", ""},
-			{"Ctrl+O 打开文件", "sm"},
-			{"Ctrl+D 打开目录", "sm"},
-			{"滚轮翻页 · Ctrl+滚轮缩放", "sm"},
+		// Three hint lines in a block centred in the pane, each line
+		// left-aligned against the block so the keys stack readably.
+		lines := []string{
+			"Ctrl+O 打开文件",
+			"Ctrl+D 打开目录",
+			"将文件或文件夹拖到此处",
 		}
 		if p.state.status == .Loading {
-			lines = [][2]string{{"正在加载 ...", "md"}}
+			lines = []string{"正在加载 ..."}
 		} else if p.state.status == .Failed {
-			lines = [][2]string{{"无法打开文件", "md"}}
+			lines = []string{"无法打开文件"}
 		}
-		lh := th.font.size_md * 1.8
+		size := th.font.size_md
+		lh := size * 1.7
+		block_w := f32(0)
+		for line in lines {
+			w, _ := rl.measure_text(painter.r, line, size)
+			if w > block_w do block_w = w
+		}
+		x := b.x + (b.w - block_w) * 0.5
 		y := b.y + b.h * 0.5 - f32(len(lines)) * lh * 0.5
 		for line in lines {
-			if line[0] != "" {
-				size := th.font.size_sm
-				if line[1] == "md" do size = th.font.size_md
-				w, _ := rl.measure_text(painter.r, line[0], size)
-				rl.draw_text(painter.r, line[0], b.x + (b.w - w) * 0.5, y + lh * 0.75, th.color.fg_muted, size)
-			}
+			rl.draw_text(painter.r, line, x, y + lh * 0.75, th.color.fg_muted, size)
 			y += lh
 		}
 		return
