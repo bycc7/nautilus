@@ -108,7 +108,12 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	// Root stack must span the whole window: `width`/`height` 0 means
 	// "intrinsic", which collapses to the canvas's min size.
 	panels: [dynamic]rl.View
-	append(&panels, sidebar(ctx, s))
+	// Strip sits on the sidebar's right edge: between the tree and the
+	// viewport when open, at the window edge when collapsed.
+	if s.sidebar_open {
+		append(&panels, sidebar(ctx, s))
+	}
+	append(&panels, sidebar_toggle_strip(ctx, s))
 	append(&panels, viewport)
 	if s.inspector.open {
 		append(&panels, inspector(ctx, s))
@@ -233,6 +238,7 @@ handle_key :: proc(ev: rl.Key_Event) -> Msg {
 	case .N0: if ev.mods == {} do return Msg{kind = .Reset_Window}
 	case .F: if ev.mods == {} do return Msg{kind = .Zoom_Fit}
 	case .D: if .Ctrl in ev.mods do return Msg{kind = .Open_Directory}
+	case .S: if .Ctrl in ev.mods do return Msg{kind = .Toggle_Sidebar}
 	case .L: if .Ctrl in ev.mods do return Msg{kind = .Layout_Cycle}
 	case .Tab: if ev.mods == {} do return Msg{kind = .Next_Viewport}
 	case:

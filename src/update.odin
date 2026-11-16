@@ -39,6 +39,7 @@ Msg_Kind :: enum u8 {
 	Set_Active_Vp,
 	Pool_Drained,
 	Toggle_Inspector,
+	Toggle_Sidebar,
 	Set_Inspector_Tab,
 	Handle_Drop,
 	Noop,
@@ -73,6 +74,7 @@ state_init :: proc() -> App_State {
 		s.viewports[i].tex_name = vp_tex_names[i]
 	}
 	s.layout = .Single
+	s.sidebar_open = true
 	decode_pool_init(&g_pool)
 	g_pool_ready = true
 	s.pool_ready = true
@@ -360,6 +362,9 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		drain_pool(&ns)
 
 
+
+	case .Toggle_Sidebar:
+		ns.sidebar_open = !ns.sidebar_open
 
 	case .Toggle_Inspector:
 		ns.inspector.open = !ns.inspector.open

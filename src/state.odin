@@ -87,6 +87,9 @@ App_State :: struct {
 	has_tree: bool,
 	rows: []Sidebar_Row,
 	selected_row: int,
+	// sidebar_open drives the tree pane; Ctrl+S and the strip button
+	// toggle it.
+	sidebar_open: bool,
 	// expanded holds the series cards whose frame list is open in the tree.
 	// Keyed by scan-scoped indices and cleared on every new scan.
 	expanded: map[Series_Key]bool,

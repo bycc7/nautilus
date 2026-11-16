@@ -9,6 +9,7 @@ package nautilus
 
 import "core:fmt"
 import "core:strings"
+import rl "../vendor/skald"
 import "core:testing"
 
 @(test)
@@ -162,4 +163,20 @@ wl_gesture_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, wl_hold_wanted(false, true, false))
 	testing.expect(t, !wl_hold_wanted(false, true, true))
 	testing.expect(t, !wl_hold_wanted(false, false, false))
+}
+
+@(test)
+sidebar_toggle_wiring :: proc(t: ^testing.T) {
+	// Ctrl+S maps to the toggle, and the toggle flips the pane.
+	ev := rl.Key_Event{key = .S, mods = {.Ctrl}, pressed = true}
+	testing.expect_value(t, handle_key(ev).kind, Msg_Kind.Toggle_Sidebar)
+	// A bare S must not steal a typed character.
+	testing.expect(t, handle_key(rl.Key_Event{key = .S, pressed = true}).kind != .Toggle_Sidebar)
+
+	s: App_State
+	s.sidebar_open = true
+	s2, _ := update(s, Msg{kind = .Toggle_Sidebar})
+	testing.expect_value(t, s2.sidebar_open, false)
+	s3, _ := update(s2, Msg{kind = .Toggle_Sidebar})
+	testing.expect_value(t, s3.sidebar_open, true)
 }
