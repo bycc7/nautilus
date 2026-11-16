@@ -343,3 +343,18 @@ tag_row_highlight_priority :: proc(t: ^testing.T) {
 	testing.expect_value(t, tag_row_highlight(3, false, -1, 8), Tag_Row_Highlight.Zebra)
 	testing.expect_value(t, tag_row_highlight(2, false, -1, 8), Tag_Row_Highlight.None)
 }
+
+@(test)
+layout_cycle_needs_content :: proc(t: ^testing.T) {
+	// Nothing loaded yet: cycling the layout would only rearrange empty
+	// panes, so the click is a no-op.
+	s: App_State
+	cycle_layout(&s)
+	testing.expect_value(t, s.layout, View_Layout.Single)
+
+	// With a tree open the cycle advances.
+	s2: App_State
+	s2.has_tree = true
+	cycle_layout(&s2)
+	testing.expect_value(t, s2.layout, View_Layout.Two)
+}

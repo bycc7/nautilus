@@ -270,6 +270,9 @@ page :: proc(s: ^App_State, dir: Flip_Direction, vp: int) {
 }
 
 cycle_layout :: proc(s: ^App_State) {
+	// No content yet: splitting empty panes is pure chrome churn, so the
+	// toolbar button / Ctrl+L does nothing until something is open.
+	if !s.has_tree && s.frame == nil do return
 	switch s.layout {
 	case .Single: s.layout = .Two
 	case .Two: s.layout = .Quad

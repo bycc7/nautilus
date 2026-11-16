@@ -508,12 +508,19 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			thumb_color = th.color.border,
 		))
 		if len(snap.filtered) == 0 {
+			// Centred in the list area (the panel is resizable, so it is
+			// centred on the live width, not on a fixed offset).
 			list_view = rl.flex(1, rl.col(
 				rl.flex(1, rl.spacer(0)),
-				rl.row(rl.text("无匹配 Tag", th.color.fg_muted, th.font.size_sm),
-					width = 0, main_align = .Center),
+				rl.row(
+					rl.text("无匹配 Tag", th.color.fg_muted, th.font.size_sm),
+					width = 0,
+					main_align = .Center,
+				),
 				rl.flex(1, rl.spacer(0)),
-				width = 0, height = 0,
+				width = 0,
+				height = 0,
+				cross_align = .Stretch,
 			))
 		}
 
