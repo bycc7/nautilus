@@ -19,6 +19,12 @@ Tag_Row :: struct {
 	vr:      string,
 	length:  u32,
 	value:   string, // trimmed, ellipsised for display; points into doc
+	// is_sequence marks an SQ row, which can be expanded to show the
+	// elements of its items. `parent` is the owning row for a child, or -1
+	// at the root: the list stays flat and the tree is a convention.
+	is_sequence: bool,
+	parent:      int,
+	depth:       int,
 }
 
 // max_tag_value_chars keeps long binary values from being copied into
@@ -31,48 +37,53 @@ MAX_TAG_VALUE_CHARS :: 64
 // `allocator`: the document (and its mmap) dies when the caller is done.
 extract_tag_rows :: proc(doc: ^d.Document, allocator := context.allocator) -> []Tag_Row {
 	elems := d.document_root(doc)
-	rows := make([]Tag_Row, len(elems), allocator)
-	n := 0
-	defer if n != len(rows) {
-		// Unreachable in practice; keeps the slice fully described.
-	}
+	// A sequence contributes its own row plus the elements of its first
+	// item, so the final count can exceed len(elems). Grow a dynamic array
+	// and hand back a fixed slice at the end.
+	rows := make([dynamic]Tag_Row, 0, len(elems) * 2, allocator)
 
 	for e in elems {
 		kw := tag_keyword(e.tag)
-		value := ""
-		if .Sequence in e.flags {
-			value = fmt.tprintf("<sequence>")
-		} else if .Encapsulated in e.flags {
-			value = fmt.tprintf("<%d bytes, encapsulated>", e.length)
-		} else {
-			raw := d.document_value(doc, e)
-			// Charset-aware: GB18030 names must arrive as UTF-8, and the
-			// truncation below must not split a rune (both produced
-			// mojibake in the tag table).
-			text := text_utf8(doc, e)
-			if text != "" {
-				value = text
-				if len(value) > MAX_TAG_VALUE_CHARS {
-					cut := MAX_TAG_VALUE_CHARS
-					for cut > 0 && (value[cut] & 0xC0) == 0x80 do cut -= 1
-					value = fmt.tprintf("%s…", value[:cut])
-				}
-			} else {
-				value = fmt.tprintf("<%d bytes>", len(raw))
-			}
-		}
+		// format_element_value owns the VR dispatch: sequence, encapsulated,
+		// numeric, text, then the byte count. Numeric VRs used to fall
+		// straight through to "<N bytes>", which is what made US/UL/SS/SL/
+		// FL/FD tags look broken in the table.
+		value := format_element_value(doc, e)
+		is_seq := .Sequence in e.flags
 		// The document is destroyed when this proc returns, so every string
 		// that points into its mmap must be cloned.
-		rows[n] = Tag_Row{
+		parent := len(rows)
+		append(&rows, Tag_Row{
 			tag = d.tag_to_u32(e.tag),
 			keyword = strings.clone(kw, allocator),
 			vr = fmt.aprintf("%v", e.vr, allocator = allocator),
 			length = e.length,
 			value = strings.clone(value, allocator),
+			is_sequence = is_seq,
+			parent = -1,
+			depth = 0,
+		})
+		// A sequence's first item's elements are appended as indented
+		// children so the row can be expanded.
+		if is_seq {
+			for it in d.document_items(doc, e) {
+				for ce in d.document_elements(doc, it.span) {
+					append(&rows, Tag_Row{
+						tag = d.tag_to_u32(ce.tag),
+						keyword = strings.clone(tag_keyword(ce.tag), allocator),
+						vr = fmt.aprintf("%v", ce.vr, allocator = allocator),
+						length = ce.length,
+						value = strings.clone(format_element_value(doc, ce), allocator),
+						is_sequence = .Sequence in ce.flags,
+						parent = parent,
+						depth = 1,
+					})
+				}
+				break // first item only: enough to see the shape
+			}
 		}
-		n += 1
 	}
-	return rows[:n]
+	return rows[:]
 }
 
 // filter_tag_rows returns the indices whose tag hex, keyword, or value
@@ -260,6 +271,9 @@ Inspector_State :: struct {
 	tag_last_ms:  i64,
 	selected_row: int,  // row highlighted after a click / copy
 	toast_ms:     i64,  // when the confirmation was set
+	// expanded marks sequence rows whose children are shown, indexed by
+	// row. Reset whenever the row list is rebuilt for another frame.
+	expanded: [dynamic]bool,
 }
 
 @(private)
@@ -457,6 +471,8 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 		has_diag = s.inspector.has_diag,
 		query = s.inspector.query,
 		selected = s.inspector.selected_row,
+		panel_w = s.inspector_w,
+		visible = visible_filtered(s.inspector.rows, s.inspector.filtered, s.inspector.expanded[:]),
 	}
 
 	tabs := inspector_tabs(ctx, s.inspector.active_tab, len(snap.filtered))
@@ -504,19 +520,30 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			)
 		}
 
+		// Header and rows must share ONE column solution. The list sits
+		// inside a scroll view that reserves a gutter for its scrollbar, so
+		// the header has to reserve it too — otherwise the same weights
+		// split different totals and every column drifts, more so the wider
+		// the panel gets.
+		scrollbar_will_show := f32(len(snap.visible)) * scl(24) > scl(300)
+		cols := tag_column_widths(snap.panel_w, scrollbar_will_show)
 		header := rl.row(
 			rl.spacer(scl(INSPECTOR_INSET_X)),
-			rl.flex(TAG_COL_W, rl.text("TAG", th.color.fg_muted, th.font.size_xs)),
-			rl.flex(VR_COL_W, rl.text("VR", th.color.fg_muted, th.font.size_xs)),
-			rl.flex(KEYWORD_COL_W, rl.text("KEYWORD", th.color.fg_muted, th.font.size_xs)),
-			rl.flex(VALUE_COL_W, rl.text("VALUE", th.color.fg_muted, th.font.size_xs)),
+			rl.flex(1, rl.col(rl.text("TAG", th.color.fg_muted, th.font.size_xs),
+				width = cols.tag, height = 0)),
+			rl.flex(1, rl.col(rl.text("VR", th.color.fg_muted, th.font.size_xs),
+				width = cols.vr, height = 0)),
+			rl.flex(1, rl.col(rl.text("KEYWORD", th.color.fg_muted, th.font.size_xs),
+				width = cols.keyword, height = 0)),
+			rl.flex(1, rl.col(rl.text("VALUE", th.color.fg_muted, th.font.size_xs),
+				width = cols.value, height = 0)),
 			width = 0,
 			height = scl(22),
 			spacing = scl(TAG_CELL_GAP),
 			cross_align = .Center,
 		)
 
-		list_view := rl.flex(1, rl.virtual_list(ctx, snap, len(snap.filtered),
+		list_view := rl.flex(1, rl.virtual_list(ctx, snap, len(snap.visible),
 			scl(24), {300, 0},
 			inspector_row_view,
 			proc(st: ^Inspector_Snapshot, i: int) -> u64 { return u64(i) },
@@ -524,7 +551,7 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			track_color = th.color.bg,
 			thumb_color = th.color.border,
 		))
-		if len(snap.filtered) == 0 {
+		if len(snap.visible) == 0 {
 			// Centred in the list area (the panel is resizable, so it is
 			// centred on the live width, not on a fixed offset).
 			list_view = rl.flex(1, rl.col(
@@ -799,13 +826,19 @@ Inspector_Snapshot :: struct {
 	has_diag: bool,
 	query:    string,
 	selected: int,
+	// panel_w is the inspector's live width, so the header can resolve the
+	// same column layout the rows use.
+	panel_w: f32,
+	// visible is the flattened list the virtual list renders: filtered rows
+	// with the children of expanded sequences inlined.
+	visible: []Tag_Vis_Row,
 }
 
 @(private)
 inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -> rl.View {
 	th := ctx.theme
-	if st == nil || i >= len(st.filtered) do return rl.spacer(22)
-	idx := st.filtered[i]
+	if st == nil || i >= len(st.visible) do return rl.spacer(22)
+	idx := st.visible[i].row
 	if idx >= len(st.rows) do return rl.spacer(22)
 	r := st.rows[idx]
 
@@ -832,13 +865,22 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 			width = w, height = 0, cross_align = .Stretch,
 		)
 	}
+	// Same column solution as the header, with the gutter the scroll view
+	// actually takes. Indentation for sequence children shifts the tag cell
+	// only, so the other columns stay aligned down the whole table.
+	cols := tag_column_widths(st.panel_w, true)
+	indent := scl(14) * f32(r.depth)
 	row := rl.row(
 		rl.spacer(scl(INSPECTOR_INSET_X)),
-		rl.flex(TAG_COL_W, cell(th, fmt.tprintf("%04X,%04X", u16(r.tag >> 16),
-			u16(r.tag & 0xFFFF)), th.color.primary, 0)),
-		rl.flex(VR_COL_W, cell(th, r.vr, th.color.warning, 0)),
-		rl.flex(KEYWORD_COL_W, cell(th, r.keyword, th.color.fg_muted, 0)),
-		rl.flex(VALUE_COL_W, cell(th, r.value, th.color.fg, 0)),
+		rl.col(
+			rl.row(rl.spacer(indent),
+				cell(th, fmt.tprintf("%04X,%04X", u16(r.tag >> 16),
+					u16(r.tag & 0xFFFF)), th.color.primary, 0),
+				width = 0, height = 0, cross_align = .Center),
+			width = cols.tag, height = 0),
+		rl.col(cell(th, r.vr, th.color.warning, 0), width = cols.vr, height = 0),
+		rl.col(cell(th, r.keyword, th.color.fg_muted, 0), width = cols.keyword, height = 0),
+		rl.col(cell(th, r.value, th.color.fg, 0), width = cols.value, height = 0),
 		width = 0,
 		height = scl(24),
 		spacing = scl(TAG_CELL_GAP),

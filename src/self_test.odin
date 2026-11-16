@@ -236,3 +236,31 @@ self_test_dir :: proc(root: string) -> int {
 	fmt.printfln("\nSELF-TEST DIR OK")
 	return 0
 }
+
+// dump_tags prints every root element through the tag table's own
+// formatter. It exists so the display layer can be checked against
+// dcmvalues without a window: `nautilus --dump-tags <file>`.
+dump_tags :: proc(file: string) -> int {
+	doc: d.Document
+	d.document_init(&doc)
+	defer d.document_destroy(&doc)
+	if err := d.document_open_file(&doc, file); err != .None {
+		fmt.eprintfln("FAIL  %s: %v", file, err)
+		return 1
+	}
+
+	rows := extract_tag_rows(&doc)
+	defer {
+		for r in rows {
+			if r.keyword != "" do delete(r.keyword)
+			if r.value != "" do delete(r.value)
+			if r.vr != "" do delete(r.vr)
+		}
+		delete(rows)
+	}
+	for r in rows {
+		fmt.printf("(%04X,%04X) %-2s %-40s %s\n",
+			u16(r.tag >> 16), u16(r.tag & 0xFFFF), r.vr, r.keyword, r.value)
+	}
+	return 0
+}

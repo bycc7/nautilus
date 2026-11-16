@@ -227,6 +227,12 @@ main :: proc() {
 		os.exit(self_test(args[2:]))
 	}
 
+	// --dump-tags <file>: print the tag table exactly as the inspector
+	// shows it, so display bugs can be diffed against dcmvalues.
+	if len(args) >= 3 && args[1] == "--dump-tags" {
+		os.exit(dump_tags(args[2]))
+	}
+
 	// --dump-rgba <file> <out> writes the rendered RGBA8 buffer, so the
 	// pixel pipeline can be diffed against pydicom frame by frame.
 	if len(args) >= 4 && args[1] == "--dump-rgba" {

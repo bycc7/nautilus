@@ -421,6 +421,17 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 				ns.inspector.toast_ms = now_ms
 				ns.inspector.selected_row = m.row
 			} else {
+				// A single click on a sequence row opens or closes its
+				// children; other rows just select.
+				r := ns.inspector.rows[m.row]
+				if r.is_sequence {
+					if len(ns.inspector.expanded) <= m.row {
+						resize(&ns.inspector.expanded, m.row + 1)
+					}
+					if m.row < len(ns.inspector.expanded) {
+						ns.inspector.expanded[m.row] = !ns.inspector.expanded[m.row]
+					}
+				}
 				ns.inspector.tag_last_row = m.row
 				ns.inspector.selected_row = m.row
 				if ns.inspector.toast != "" {
