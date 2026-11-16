@@ -4,6 +4,7 @@ package nautilus
 // dicom.render_gray8's per-pixel math across every combination that
 // matters clinically, and must pack RGBA8 with opaque alpha.
 
+import "core:sync"
 import "core:testing"
 import d "../vendor/dicom"
 import rl "../vendor/skald"
@@ -120,6 +121,8 @@ reset_restores_default_viewport_state :: proc(t: ^testing.T) {
 
 @(test)
 inspector_tab_switch_updates_active_tab :: proc(t: ^testing.T) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
 	// g4-a: the right pane's tab strip must actually switch which
 	// substrip is shown. Set_Inspector_Tab drives Inspector_State.active
 	// via update; a bogus index is rejected.

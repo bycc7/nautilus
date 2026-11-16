@@ -12,6 +12,7 @@ import "core:math"
 import "core:strings"
 import "core:sync"
 import rl "../vendor/skald"
+import d "../vendor/dicom"
 import "core:testing"
 
 @(test)
@@ -415,4 +416,46 @@ status_telemetry_reports_cache_and_perf :: proc(t: ^testing.T) {
 	s.cache.hits = 1
 	s.cache.misses = 9
 	testing.expect(t, status_telemetry_low_hit(&s), "10% must warn")
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics tab: waterfall stage model + fragment rows.
+
+@(test)
+waterfall_stages_scale_to_total :: proc(t: ^testing.T) {
+	d := Diagnostic{open_ms = 1, decode_ms = 98, lut_ms = 1}
+	st := waterfall_stages(d)
+	testing.expect_value(t, len(st), 3)
+	testing.expect_value(t, st[0].label, "打开 / 解析")
+	testing.expect_value(t, st[1].label, "解码")
+	testing.expect_value(t, st[2].label, "LUT 映射")
+	// Fractions are of the total and sum to ~1.
+	sum := f32(0)
+	for s in st do sum += s.frac
+	testing.expect(t, math.abs(f64(sum) - 1.0) < 1e-4)
+	testing.expect(t, st[1].frac > 0.9)
+}
+
+@(test)
+waterfall_stages_handle_zero_total :: proc(t: ^testing.T) {
+	st := waterfall_stages(Diagnostic{})
+	for s in st do testing.expect_value(t, s.frac, f32(0))
+}
+
+@(test)
+fragment_rows_report_offsets_and_roles :: proc(t: ^testing.T) {
+	frags := []d.Fragment{
+		{offset = 0x9C4, length = 0},
+		{offset = 0x9CC, length = 184312},
+		{offset = 0x2D000, length = 1200},
+		{offset = 0x2D4B0, length = 900},
+		{offset = 0x2D838, length = 700},
+		{offset = 0x2DB00, length = 500},
+	}
+	rows := fragment_rows(frags, 4)
+	testing.expect_value(t, len(rows), 5) // 4 shown + 1 elision marker
+	testing.expect_value(t, rows[0].role, "基本偏移表 (空)")
+	testing.expect_value(t, rows[1].role, "码流分片")
+	testing.expect(t, strings.contains(rows[1].length, "184,312"))
+	testing.expect_value(t, rows[4].role, "… 省略 2 个分片")
 }

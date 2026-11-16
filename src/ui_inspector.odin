@@ -152,6 +152,8 @@ Diagnostic :: struct {
 	filesize:   i64,
 	open_ms:    f64,
 	decode_ms:  f64,
+	lut_ms:     f64,
+	frag_list:  []d.Fragment, // owned copy of the fragment table
 	info:       d.Pixel_Info,
 	fragments:  int,
 	transfer_syntax: string,
@@ -193,7 +195,10 @@ inspect_file_diagnostic :: proc(path: string, allocator := context.allocator) ->
 		return
 	}
 	if e, ok := d.document_find(&doc, d.TAG_PIXEL_DATA); ok {
-		diag.fragments = len(d.document_fragments(&doc, e))
+		frags := d.document_fragments(&doc, e)
+		diag.fragments = len(frags)
+		diag.frag_list = make([]d.Fragment, len(frags), allocator)
+		copy(diag.frag_list, frags)
 	}
 
 	info, perr := d.pixel_info(&doc)
@@ -215,6 +220,18 @@ inspect_file_diagnostic :: proc(path: string, allocator := context.allocator) ->
 		return
 	}
 	diag.decode_ok = true
+
+	// LUT cost, measured with the same pipeline the viewport runs.
+	w := dataset_window(&doc, info)
+	if !w.valid_window {
+		c, width := lut_auto_window(info, raw)
+		w.center, w.width, w.valid_window = c, width, true
+	}
+	lut_sw := init_stopwatch()
+	lut := build_lut(info, w)
+	rgba := make([]u8, info.rows * info.cols * 4, context.temp_allocator)
+	_ = apply_lut(&lut, info, raw, rgba)
+	diag.lut_ms = elapsed_ms(&lut_sw)
 	return
 }
 
@@ -581,39 +598,198 @@ inspector_tabs :: proc(ctx: ^rl.Ctx(Msg), active: Inspector_Tab, row_count: int)
 	)
 }
 
+// Waterfall_Stage is one row of the timing waterfall: a label, its share
+// of the total, and the millisecond value. Pure, so the split is tested.
+Waterfall_Stage :: struct {
+	label: string,
+	frac:  f32,
+	ms:    f64,
+}
+
+// Returns a fixed-size array by value: a slice literal would point at the
+// callee's stack frame.
+waterfall_stages :: proc(d: Diagnostic) -> [3]Waterfall_Stage {
+	stages := [3]Waterfall_Stage{
+		{label = "打开 / 解析", ms = d.open_ms},
+		{label = "解码", ms = d.decode_ms},
+		{label = "LUT 映射", ms = d.lut_ms},
+	}
+	total := d.open_ms + d.decode_ms + d.lut_ms
+	if total <= 0 do return stages
+	for &s in stages do s.frac = f32(s.ms / total)
+	return stages
+}
+
+// Frag_Row is one line of the fragment table; `role` also carries the
+// "elided" marker row.
+Frag_Row :: struct {
+	index:  string,
+	offset: string,
+	length: string,
+	role:   string,
+}
+
+// group_digits writes 184312 as "184,312" so long byte counts stay
+// readable in a narrow column.
+group_digits :: proc(v: u32) -> string {
+	digits := fmt.tprintf("%d", v)
+	n := len(digits)
+	if n <= 3 do return digits
+	b: [dynamic]u8
+	for c, i in digits {
+		if i > 0 && (n - i) % 3 == 0 do append(&b, ',')
+		append(&b, u8(c))
+	}
+	return fmt.tprintf("%s", string(b[:]))
+}
+
+// fragment_rows formats up to `limit` fragments (0 = all) and appends an
+// elision marker when the table was truncated.
+fragment_rows :: proc(frags: []d.Fragment, limit: int) -> []Frag_Row {
+	rows: [dynamic]Frag_Row
+	shown := len(frags)
+	if limit > 0 && shown > limit do shown = limit
+	for f, i in frags[:shown] {
+		role := "码流分片"
+		if i == 0 && f.length == 0 do role = "基本偏移表 (空)"
+		append(&rows, Frag_Row{
+			index  = fmt.tprintf("F%d", i),
+			offset = fmt.tprintf("0x%06X", f.offset),
+			length = group_digits(f.length),
+			role   = role,
+		})
+	}
+	if shown < len(frags) {
+		append(&rows, Frag_Row{
+			index = "…", offset = "", length = "",
+			role = fmt.tprintf("… 省略 %d 个分片", len(frags) - shown),
+		})
+	}
+	return rows[:]
+}
+
 // diagnostic_body renders the g4-a 解码诊断 tab: the summary grid, then
 // the timing waterfall and encoding / fragment breakdown.
 diagnostic_body :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot) -> rl.View {
 	th := ctx.theme
-	grid := diagnostic_summary(ctx, st)
-	meta := diagnostic_meta(ctx, st)
+	if !st.has_diag {
+		return rl.col(
+			rl.flex(1, rl.spacer(0)),
+			rl.row(rl.text("尚未加载帧", th.color.fg_muted, th.font.size_sm),
+				width = 0, main_align = .Center),
+			rl.flex(1, rl.spacer(0)),
+			width = 0, height = 0, cross_align = .Stretch,
+		)
+	}
+	d := st.diag
+
+	card :: proc(ctx: ^rl.Ctx(Msg), children: ..rl.View) -> rl.View {
+		th2 := ctx.theme
+		return rl.col(..children,
+			width = 0,
+			padding = scl(8),
+			spacing = scl(6),
+			bg = th2.color.bg,
+			radius = th2.radius.sm,
+			cross_align = .Stretch,
+		)
+	}
+	card_title :: proc(ctx: ^rl.Ctx(Msg), left, right: string) -> rl.View {
+		th2 := ctx.theme
+		return rl.row(
+			rl.text(left, th2.color.fg_muted, th2.font.size_xs),
+			rl.flex(1, rl.spacer(0)),
+			rl.text(right, th2.color.primary, th2.font.size_xs),
+			width = 0, cross_align = .Center,
+		)
+	}
+
+	// 1. Timing waterfall: one bar per stage, width proportional to its
+	// share of the frame total.
+	stages := waterfall_stages(d)
+	wf: [dynamic]rl.View
+	append(&wf, card_title(ctx, "单帧管线耗时",
+		fmt.tprintf("%.1f ms", d.open_ms + d.decode_ms + d.lut_ms)))
+	for stage in stages {
+		bar_col := th.color.success
+		if stage.frac > 0.5 do bar_col = th.color.warning
+		append(&wf, rl.row(
+			rl.col(rl.text(stage.label, th.color.fg_muted, th.font.size_xs),
+				width = scl(84), cross_align = .Stretch),
+			rl.flex(max(stage.frac, 0.01),
+				rl.col(width = 0, height = scl(6), bg = bar_col, radius = scl(3))),
+			rl.col(rl.text(fmt.tprintf("%.2f ms", stage.ms), th.color.fg, th.font.size_xs),
+				width = scl(68), cross_align = .End),
+			width = 0, height = scl(16), spacing = scl(6), cross_align = .Center,
+		))
+	}
+
+	// 2. Pixel_Info / encoding grid.
+	kv :: proc(ctx: ^rl.Ctx(Msg), k, v: string) -> rl.View {
+		th2 := ctx.theme
+		return rl.col(
+			rl.text(k, th2.color.fg_muted, th2.font.size_xs),
+			rl.text(v, th2.color.fg, th2.font.size_xs, 0, 0, .Ellipsis),
+			width = 0, spacing = 1,
+		)
+	}
+	info := d.info
+	card_info := card(ctx,
+		card_title(ctx, "Pixel_Info & 编码", d.transfer_syntax),
+		rl.row(
+			kv(ctx, "尺寸 (C × R × F)",
+				fmt.tprintf("%d × %d × %d", info.cols, info.rows, info.frames)),
+			kv(ctx, "光度解释", fmt.tprintf("%v", info.photometric)),
+			width = 0, spacing = scl(10), cross_align = .Start,
+		),
+		rl.row(
+			kv(ctx, "位深 (分配/存储/高位)",
+				fmt.tprintf("%d / %d / %d", info.bits_allocated, info.bits_stored, info.high_bit)),
+			kv(ctx, "像素表示", info.signed ? "有符号" : "无符号"),
+			width = 0, spacing = scl(10), cross_align = .Start,
+		),
+		rl.row(
+			kv(ctx, "帧字节", fmt.tprintf("%s B", group_digits(u32(d.frame_bytes)))),
+			kv(ctx, "文件大小", fmt.tprintf("%s B", group_digits(u32(d.filesize)))),
+			width = 0, spacing = scl(10), cross_align = .Start,
+		),
+	)
+
+	// 3. Fragment table (capped at 8 rows plus an elision marker).
+	frag_rows := fragment_rows(d.frag_list, 8)
+	frags: [dynamic]rl.View
+	append(&frags, card_title(ctx, "封装码流分片", fmt.tprintf("%d 个", d.fragments)))
+	append(&frags, rl.row(
+		rl.col(rl.text("#", th.color.fg_muted, th.font.size_xs), width = scl(26)),
+		rl.col(rl.text("OFFSET", th.color.fg_muted, th.font.size_xs), width = scl(68)),
+		rl.col(rl.text("LENGTH", th.color.fg_muted, th.font.size_xs), width = scl(76)),
+		rl.flex(1, rl.text("ROLE", th.color.fg_muted, th.font.size_xs)),
+		width = 0, height = scl(16), spacing = scl(6), cross_align = .Center,
+	))
+	for fr in frag_rows {
+		role_col := th.color.fg_muted
+		if strings.contains(fr.role, "省略") do role_col = th.color.warning
+		append(&frags, rl.row(
+			rl.col(rl.text(fr.index, th.color.fg_muted, th.font.size_xs), width = scl(26)),
+			rl.col(rl.text(fr.offset, th.color.primary, th.font.size_xs), width = scl(68)),
+			rl.col(rl.text(fr.length, th.color.fg, th.font.size_xs), width = scl(76)),
+			rl.flex(1, rl.text(fr.role, role_col, th.font.size_xs, 0, 0, .Ellipsis)),
+			width = 0, height = scl(16), spacing = scl(6), cross_align = .Center,
+		))
+	}
+
 	return rl.col(
-		grid,
-		meta,
+		rl.spacer(scl(4)),
+		card(ctx, ..wf[:]),
+		card_info,
+		card(ctx, ..frags[:]),
 		rl.flex(1, rl.spacer(0)),
 		width = 0,
 		height = 0,
+		padding = scl(6),
+		spacing = scl(6),
 		cross_align = .Stretch,
 	)
-}
-
-// diagnostic_meta is a placeholder for the deeper diagnostic breakdown
-// (timing waterfall + fragment table, emitted fully once odin-dcm reports
-// the per-stage numbers). Kept simple for now to keep the tab switchable.
-diagnostic_meta :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot) -> rl.View {
-	th := ctx.theme
-	if !st.has_diag {
-		return rl.col(width = 0, height = 0)
-	}
-	row := rl.row(
-		rl.text("TS:", th.color.fg_muted, th.font.size_xs),
-		rl.text(st.diag.transfer_syntax, th.color.fg, th.font.size_xs),
-		rl.text("   frags:", th.color.fg_muted, th.font.size_xs),
-		rl.text(fmt.tprintf("%d", st.diag.fragments), th.color.fg, th.font.size_xs),
-		width = 0,
-		cross_align = .Center,
-	)
-	return rl.col(row, width = 0, padding = th.spacing.sm, cross_align = .Stretch)
 }
 
 Inspector_Snapshot :: struct {
