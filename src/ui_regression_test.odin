@@ -9,6 +9,7 @@ package nautilus
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import rl "../vendor/skald"
 import "core:testing"
 
@@ -167,6 +168,8 @@ wl_gesture_matrix :: proc(t: ^testing.T) {
 
 @(test)
 sidebar_toggle_wiring :: proc(t: ^testing.T) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
 	// Ctrl+S maps to the toggle, and the toggle flips the pane.
 	ev := rl.Key_Event{key = .S, mods = {.Ctrl}, pressed = true}
 	testing.expect_value(t, handle_key(ev).kind, Msg_Kind.Toggle_Sidebar)
@@ -183,6 +186,8 @@ sidebar_toggle_wiring :: proc(t: ^testing.T) {
 
 @(test)
 picker_result_wakes_update :: proc(t: ^testing.T) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
 	// The picker parks its path and must also send a Msg: update only
 	// runs on messages, so without the wake-up the path sat unread and
 	// the toolbar buttons looked dead.
@@ -220,3 +225,50 @@ inspector_drag_applies_and_clears :: proc(t: ^testing.T) {
 	s.inspector_w = inspector_width_for_drag(s.inspector_w, -120)
 	testing.expect_value(t, s.inspector_w, 420.0)
 }
+
+// ---------------------------------------------------------------------------
+// Tag inspector: copy text + query filtering.
+
+@(test)
+tag_copy_text_formats_row :: proc(t: ^testing.T) {
+	r := Tag_Row{
+		tag = 0x00080005,
+		vr = "CS",
+		keyword = "SpecificCharacterSet",
+		value = "ISO_IR 192",
+	}
+	testing.expect_value(t, tag_copy_text(r), "(0008,0005)  CS  SpecificCharacterSet = ISO_IR 192")
+}
+
+@(test)
+inspector_query_filters_rows :: proc(t: ^testing.T) {
+	s: App_State
+	s.inspector.open = true
+	s.inspector.rows = make([]Tag_Row, 2)
+	s.inspector.rows[0] = Tag_Row{
+		tag = 0x00080005, vr = "CS", keyword = "SpecificCharacterSet",
+		value = "ISO_IR 192",
+	}
+	s.inspector.rows[1] = Tag_Row{
+		tag = 0x00281050, vr = "DS", keyword = "WindowCenter", value = "40",
+	}
+	defer inspector_free_rows(&s)
+
+	inspector_apply_query(&s, "")
+	testing.expect_value(t, len(s.inspector.filtered), 2)
+
+	inspector_apply_query(&s, "window")
+	testing.expect_value(t, len(s.inspector.filtered), 1)
+	testing.expect_value(t, s.inspector.rows[s.inspector.filtered[0]].keyword, "WindowCenter")
+
+	inspector_apply_query(&s, "0008,0005")
+	testing.expect_value(t, len(s.inspector.filtered), 1)
+	testing.expect_value(t, s.inspector.query, "0008,0005")
+}
+
+
+// The odin test runner executes tests in parallel. Both tests below call
+// `update`, which drains process-global slots (dropped_slot, toasts), so
+// they must not interleave with each other.
+@(private)
+update_calling_tests: sync.Mutex

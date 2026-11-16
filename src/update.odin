@@ -40,6 +40,7 @@ Msg_Kind :: enum u8 {
 	Pool_Drained,
 	Toggle_Inspector,
 	Toggle_Sidebar,
+	Inspector_Query,
 	Set_Inspector_Tab,
 	Handle_Drop,
 	Noop,
@@ -363,6 +364,14 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 
 
 
+	case .Inspector_Query:
+		if queued_query != "" || s.inspector.query != "" {
+			q := queued_query
+			queued_query = ""
+			inspector_apply_query(&ns, q)
+			delete(q)
+		}
+
 	case .Toggle_Sidebar:
 		ns.sidebar_open = !ns.sidebar_open
 
@@ -397,6 +406,12 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	if ns.inspector_needs_refresh && ns.inspector.open && ns.frame != nil {
 		ns.inspector_needs_refresh = false
 		inspector_load_for(&ns, ns.frame.key.file)
+	}
+
+	if pending_toast != "" {
+		set_status(&ns, pending_toast)
+		delete(pending_toast)
+		pending_toast = ""
 	}
 
 	if p, ok := take_dropped(); ok {

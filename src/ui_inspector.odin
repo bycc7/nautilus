@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import rl "../vendor/skald"
+import sdl3 "vendor:sdl3"
 import d "../vendor/dicom"
 
 Tag_Row :: struct {
@@ -315,6 +316,49 @@ paint_divider :: proc(payload: ^Divider_Payload, painter: rl.Canvas_Painter) {
 	rl.draw_rect(painter.r, {b.x + b.w * 0.5 - 0.5, b.y, 1, b.h}, col)
 }
 
+// INSPECTOR_INSET_X is the shared left inset of the tab strip, the tag
+// rows and the search box, so their first columns line up.
+INSPECTOR_INSET_X :: 10
+
+// tag_copy_text is what a copied tag row looks like on the clipboard.
+tag_copy_text :: proc(r: Tag_Row) -> string {
+	return fmt.tprintf("(%04X,%04X)  %s  %s = %s",
+		u16(r.tag >> 16), u16(r.tag & 0xFFFF), r.vr, r.keyword, r.value)
+}
+
+// copy_tag_row puts one row on the system clipboard. Called from the row
+// builder, which cannot reach state, so the toast text is parked for
+// update to pick up.
+copy_tag_row :: proc(r: Tag_Row) {
+	text := tag_copy_text(r)
+	c := strings.clone_to_cstring(text, context.temp_allocator)
+	_ = sdl3.SetClipboardText(c)
+	if pending_toast != "" do delete(pending_toast)
+	pending_toast = strings.clone(fmt.tprintf("已复制 %s", r.keyword))
+}
+
+@(private)
+pending_toast: string
+
+// inspector_apply_query stores the search text (owned) and rebuilds the
+// filtered index over the current rows.
+inspector_apply_query :: proc(s: ^App_State, q: string) {
+	if s.inspector.query != "" do delete(s.inspector.query)
+	s.inspector.query = strings.clone(q)
+	if s.inspector.filtered != nil do delete(s.inspector.filtered)
+	s.inspector.filtered = filter_tag_rows(s.inspector.rows, s.inspector.query)
+}
+
+// queue_inspector_query parks the search text from the input callback
+// (which only hands over a frame-arena string) for update to adopt.
+@(private)
+queued_query: string
+
+queue_inspector_query :: proc(v: string) {
+	if queued_query != "" do delete(queued_query)
+	queued_query = strings.clone(v)
+}
+
 // inspector renders the right-hand pane per design g1-a: a tab strip,
 // a decode-diagnostic summary grid, then the four-column tag table.
 inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
@@ -342,8 +386,31 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 
 	body := rl.col(width = 0, height = 0, cross_align = .Stretch)
 	if s.inspector.active_tab == .Tags {
+		on_query :: proc(v: string) -> Msg {
+			queue_inspector_query(v)
+			return Msg{kind = .Inspector_Query}
+		}
+		search := rl.row(
+			rl.spacer(scl(INSPECTOR_INSET_X)),
+			rl.flex(1, rl.text_input(ctx, s.inspector.query, on_query,
+				id = rl.Widget_ID(0x7A99),
+				placeholder = "搜索 Tag / 关键字 / 值",
+				height = scl(24),
+				font_size = th.font.size_xs,
+				padding = {scl(6), scl(2)},
+				bg = th.color.surface,
+				fg = th.color.fg,
+				border = th.color.border,
+				clear_button = true,
+			)),
+			width = 0,
+			height = scl(30),
+			cross_align = .Center,
+			spacing = scl(6),
+		)
 		body = rl.col(
-			rl.flex(1, rl.virtual_list(ctx, snap, len(snap.filtered), 22, {300, 0},
+			search,
+			rl.flex(1, rl.virtual_list(ctx, snap, len(snap.filtered), scl(24), {300, 0},
 				inspector_row_view,
 				proc(st: ^Inspector_Snapshot, i: int) -> u64 { return u64(i) },
 				overscan = 8,
@@ -388,12 +455,14 @@ inspector_tabs :: proc(ctx: ^rl.Ctx(Msg), active: Inspector_Tab) -> rl.View {
 		return rl.clickable(ctx, cell, Msg{kind = .Set_Inspector_Tab, row = idx})
 	}
 	return rl.row(
+		// Same inset as the tag rows, so "DICOM Tags" sits over the
+		// tag-id column instead of drifting right of it.
+		rl.spacer(scl(INSPECTOR_INSET_X)),
 		tab(ctx, "DICOM Tags", int(Inspector_Tab.Tags), active == .Tags),
 		tab(ctx, "解码诊断", int(Inspector_Tab.Diagnostics), active == .Diagnostics),
 		rl.flex(1, rl.spacer(0)),
 		width = 0,
 		height = scl(28),
-		padding = th.spacing.sm,
 		spacing = th.spacing.sm,
 		cross_align = .Center,
 	)
@@ -450,18 +519,28 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 	if idx >= len(st.rows) do return rl.spacer(22)
 	r := st.rows[idx]
 
-	return rl.row(
+	row_id := rl.Widget_ID(0x7A00 + u64(i))
+	row := rl.row(
+		rl.spacer(scl(INSPECTOR_INSET_X)),
 		rl.text(fmt.tprintf("%04X,%04X", u16(r.tag >> 16), u16(r.tag & 0xFFFF)),
 			th.color.primary, th.font.size_xs),
 		rl.text(r.vr, th.color.warning, th.font.size_xs),
 		rl.text(r.keyword, th.color.fg_muted, th.font.size_xs),
 		rl.flex(1, rl.text(r.value, th.color.fg, th.font.size_xs)),
 		width = 0,
-		height = scl(22),
-		padding = th.spacing.xs,
-		spacing = th.spacing.xs,
+		height = scl(24),
+		spacing = scl(14),
 		cross_align = .Center,
 	)
+
+	// Double-click copies the row as text. The clickable registers the
+	// hover rect single clicks need but does nothing itself (Noop only
+	// wakes update, which is where the parked toast is shown).
+	if rl.widget_hovered(ctx, row_id) && ctx.input.mouse_pressed[.Left] &&
+	   ctx.input.mouse_click_count[.Left] >= 2 {
+		copy_tag_row(r)
+	}
+	return rl.clickable(ctx, row, Msg{kind = .Noop}, id = row_id, focusable = false)
 }
 
 @(private)
