@@ -132,6 +132,15 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		// not. A hairline gap keeps the dark surfaces readable as panes.
 		spacing = scl(3),
 	)
+	// The canvas only requests its resize cursor while the pointer sits
+	// inside its 8 px rect; a drag necessarily leaves that rect, so the
+	// cursor snapped back mid-gesture. While the divider drag is live the
+	// request is re-issued here, after the panes were built, so it wins
+	// the "last call in the view walk" rule.
+	if insp_drag.active {
+		rl.cursor_request(ctx, .EW_Resize)
+	}
+
 	toolbar_state := s // params are not addressable; topbar wants a pointer
 	return rl.col(
 		topbar(ctx, &toolbar_state),
