@@ -260,6 +260,9 @@ tag_keyword_or_private :: proc(tag: u32) -> string {
 	kw := tag_keyword(d.Tag{group = u16(tag >> 16), element = u16(tag & 0xFFFF)})
 	if kw != "" && kw != "UnknownTag" do return kw
 	if tag_is_private(tag) do return "(Private)"
+	// pydicom's dictionary carries no gggg,0000 entries (they are retired),
+	// but the rows appear in real files; DCMTK-style label beats UnknownTag.
+	if tag & 0xFFFF == 0 do return "GenericGroupLength"
 	return "UnknownTag"
 }
 

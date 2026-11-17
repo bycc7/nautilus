@@ -184,3 +184,27 @@ exact_tags_still_resolve_first :: proc(t: ^testing.T) {
 	// A tag no repeater covers and the exact table lacks stays unknown.
 	testing.expect(t, tag_keyword(d.Tag{group = 0x0063, element = 0x3072}) != "OverlayData")
 }
+
+// ---------------------------------------------------------------------------
+// The file-meta group (0002) must appear in the table. The parser keeps it
+// in a separate span (`meta_span`), which extract_tag_rows never walked —
+// so TransferSyntaxUID and friends were not "UnknownTag", they were absent.
+
+@(test)
+group_length_tags_get_a_real_label :: proc(t: ^testing.T) {
+	// pydicom's dictionary has no gggg,0000 entries; without a fallback the
+	// seven group-length rows in the corpus read "UnknownTag".
+	testing.expect_value(t, tag_keyword_or_private(0x00080000), "GenericGroupLength")
+	testing.expect_value(t, tag_keyword_or_private(0x7FE00000), "GenericGroupLength")
+	// A dictionary tag still wins over the fallback.
+	testing.expect(t, tag_keyword_or_private(0x00280010) == "Rows")
+}
+
+@(test)
+meta_elements_resolve_keywords :: proc(t: ^testing.T) {
+	// The meta keywords live in the exact table already; the fix is that
+	// they must be reachable from the row extractor. Pin the lookups the
+	// extractor will rely on.
+	testing.expect_value(t, tag_keyword_or_private(0x00020010), "TransferSyntaxUID")
+	testing.expect_value(t, tag_keyword_or_private(0x00020002), "MediaStorageSOPClassUID")
+}

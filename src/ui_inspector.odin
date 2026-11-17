@@ -45,7 +45,15 @@ extract_tag_rows :: proc(doc: ^d.Document, allocator := context.allocator) -> []
 	// and hand back a fixed slice at the end.
 	rows := make([dynamic]Tag_Row, 0, len(elems) * 2, allocator)
 
-	for e in elems {
+	// The file-meta group (0002) lives in its own span; without walking it
+	// the table starts at 0008 and TransferSyntaxUID is invisible.
+	meta := d.document_elements(doc, doc.meta_span)
+	all := make([dynamic]d.Element, 0, len(meta) + len(elems), allocator)
+	append(&all, ..meta)
+	append(&all, ..elems)
+	defer delete(all)
+
+	for e in all {
 		kw := tag_keyword(e.tag)
 		// format_element_value owns the VR dispatch: sequence, encapsulated,
 		// numeric, text, then the byte count. Numeric VRs used to fall
