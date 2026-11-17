@@ -1,0 +1,21 @@
+package nautilus
+
+// Application-side state for one remote study session. The transport lives
+// in the `remote` package; this holds only what the UI needs.
+
+import remote "remote"
+
+Remote_Session_State :: struct {
+	dialog: Remote_Dialog,
+
+	session: ^remote.Session,
+	endpoint: remote.Endpoint,
+	index:   ^remote.Study_Index, // owned; mirrored into `tree`
+	// total is how many frames the study holds, fetched how many arrived.
+	total:   int,
+	fetched: int,
+	// pending_bytes holds a downloaded instance until update installs it.
+	pending_bytes: []u8,
+	pending_series: string,
+	pending_image: string,
+}

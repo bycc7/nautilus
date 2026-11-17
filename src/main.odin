@@ -143,10 +143,21 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	}
 
 	toolbar_state := s // params are not addressable; topbar wants a pointer
+
+	on_link :: proc(v: string) -> Msg {
+		remote_queue_link(v)
+		return Msg{kind = .Remote_Link}
+	}
+
+	// The remote dialog is the root stack's last child: `dialog` renders as a
+	// modal overlay, and wrapping the whole layout in another column
+	// collapsed it (the outer column has no fill rule to inherit).
 	return rl.col(
 		topbar(ctx, &toolbar_state),
 		rl.flex(1, body),
 		status_bar(ctx, s),
+		remote_dialog_view(ctx, &toolbar_state, on_link,
+			Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear}),
 		width = 0,
 		height = 0,
 		padding = 0,
@@ -191,6 +202,11 @@ status_bar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			text = fmt.tprintf("%s  ·  缓存偏低", text)
 		}
 	}
+	// A remote study names itself in the bar while its frames stream in.
+	if line := remote_status_line(snap); line != "" {
+		text = line
+	}
+
 	// An armed tool is a mode: say so, or the next left drag silently
 	// measures instead of adjusting the window.
 	if s.tool != .None {
@@ -290,6 +306,7 @@ handle_key :: proc(ev: rl.Key_Event) -> Msg {
 	case .N0: if ev.mods == {} do return Msg{kind = .Reset_Window}
 	case .F: if ev.mods == {} do return Msg{kind = .Zoom_Fit}
 	case .D: if .Ctrl in ev.mods do return Msg{kind = .Open_Directory}
+	case .T: if .Ctrl in ev.mods do return Msg{kind = .Remote_Open}
 	case .S: if .Ctrl in ev.mods do return Msg{kind = .Toggle_Sidebar}
 	case .L: if .Ctrl in ev.mods do return Msg{kind = .Layout_Cycle}
 	case .Tab: if ev.mods == {} do return Msg{kind = .Next_Viewport}

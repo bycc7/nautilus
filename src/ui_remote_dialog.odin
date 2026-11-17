@@ -1,0 +1,122 @@
+package nautilus
+
+// Ctrl+T: the remote-study dialog (spec §4).
+//
+// The dialog is chrome only — it collects a link, shows the session's state
+// and hands the parsed endpoint to update. All transport work happens in the
+// remote package.
+
+import "core:fmt"
+import "core:strings"
+import rl "../vendor/skald"
+
+Remote_Dialog :: struct {
+	open:    bool,
+	link:    string, // owned; what the user typed
+	err:     string, // owned; last failure, shown inline
+	busy:    bool,   // a load is in flight
+	// status is the one-line progress text ("正在读取索引…").
+	status: string,
+}
+
+REMOTE_DIALOG_ID :: rl.Widget_ID(0x7B00)
+
+// remote_link_buffer parks the field's text for update to own: the input
+// callback only sees a frame-arena string.
+remote_link_buffer: string
+
+remote_queue_link :: proc(v: string) {
+	remote_link_buffer = v
+}
+REMOTE_FIELD_ID :: rl.Widget_ID(0x7B01)
+
+// remote_dialog_view builds the modal. `on_link` receives every edit,
+// `on_load` fires on the button or Enter, `on_clear` empties the field.
+remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
+	on_link: proc(v: string) -> Msg, on_load: Msg, on_clear: Msg) -> rl.View {
+	th := ctx.theme
+	if !s.remote.dialog.open do return rl.spacer(0)
+
+	field := rl.text_input(ctx, s.remote.dialog.link, on_link,
+		id = REMOTE_FIELD_ID,
+		placeholder = "粘贴阅片链接（http://… 或 lwbsviewer://…）",
+		height = scl(30),
+		font_size = th.font.size_sm,
+		padding = {scl(10), scl(4)},
+		bg = th.color.bg,
+		fg = th.color.fg,
+		border = th.color.border,
+		clear_button = true,
+	)
+
+	// Busy replaces the buttons with a status line: the dialog stays open
+	// so a failure can be reported in place.
+	actions := rl.row(
+		rl.spacer(scl(8)),
+		rl.text("清空", th.color.fg_muted, th.font.size_xs),
+		width = 0, height = scl(24), cross_align = .Center,
+	)
+	if !s.remote.dialog.busy {
+		actions = rl.row(
+			rl.flex(1, rl.spacer(0)),
+			rl.clickable(ctx, rl.row(
+				rl.text("清空", th.color.fg_muted, th.font.size_xs),
+				height = scl(26), padding = th.spacing.sm,
+				bg = th.color.surface, radius = th.radius.sm, cross_align = .Center,
+			), on_clear, id = rl.Widget_ID(0x7B02)),
+			rl.clickable(ctx, rl.row(
+				rl.text("加载", th.color.primary, th.font.size_xs),
+				height = scl(26), padding = th.spacing.sm,
+				bg = th.color.elevated, radius = th.radius.sm, cross_align = .Center,
+			), on_load, id = rl.Widget_ID(0x7B03)),
+			width = 0, height = scl(32), spacing = th.spacing.sm, cross_align = .Center,
+		)
+	}
+
+	status := rl.spacer(0)
+	if s.remote.dialog.busy && s.remote.dialog.status != "" {
+		status = rl.text(s.remote.dialog.status, th.color.fg_muted, th.font.size_xs)
+	}
+	err_line := rl.spacer(0)
+	if s.remote.dialog.err != "" {
+		err_line = rl.text(s.remote.dialog.err, th.color.danger, th.font.size_xs)
+	}
+
+	body := rl.col(
+		rl.text("加载远程检查", th.color.fg, th.font.size_md),
+		rl.spacer(scl(2)),
+		rl.text("粘贴院方的阅片链接，自动读取序列并后台拉取图像。",
+			th.color.fg_muted, th.font.size_xs),
+		rl.spacer(scl(8)),
+		field,
+		rl.spacer(scl(4)),
+		status,
+		err_line,
+		rl.spacer(scl(4)),
+		actions,
+		width = scl(520),
+		height = 0,
+		padding = th.spacing.md,
+		cross_align = .Stretch,
+	)
+
+	return rl.dialog(ctx, s.remote.dialog.open, body,
+		on_dismiss = proc() -> Msg { return Msg{kind = .Remote_Close} },
+		id = REMOTE_DIALOG_ID,
+		initial_focus = REMOTE_FIELD_ID,
+		width = scl(520),
+		padding = th.spacing.md,
+		bg = th.color.elevated,
+		border = th.color.border,
+	)
+}
+
+// remote_status_line is what the status bar shows while a remote study is
+// open: patient/study identity plus the fetch progress.
+remote_status_line :: proc(s: ^App_State) -> string {
+	if s.remote.index == nil do return ""
+	idx := s.remote.index
+	return fmt.aprintf("%s · %s · %d 序列 · %d/%d 帧",
+		idx.patient_name, idx.study_desc, len(idx.series),
+		s.remote.fetched, s.remote.total)
+}

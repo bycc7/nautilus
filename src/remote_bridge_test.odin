@@ -1,6 +1,7 @@
 package nautilus
 
 import "core:testing"
+import rl "../vendor/skald"
 import remote "remote"
 
 // The bridge must produce a tree the existing sidebar/paging code already
@@ -74,4 +75,51 @@ remote_geometry_reads_the_index :: proc(t: ^testing.T) {
 	// Unknown image: nothing reported, so the caller draws no placeholder.
 	_, _, _, _, ok2 := remote_geometry(&idx, "S", "nope")
 	testing.expect(t, !ok2)
+}
+
+// ---------------------------------------------------------------------------
+// Dialog wiring (spec §4).
+
+@(test)
+ctrl_t_opens_the_remote_dialog :: proc(t: ^testing.T) {
+	ev := rl.Key_Event{key = .T, mods = {.Ctrl}, pressed = true}
+	testing.expect_value(t, handle_key(ev).kind, Msg_Kind.Remote_Open)
+	// A bare T must not steal a keystroke.
+	testing.expect_value(t, handle_key(rl.Key_Event{key = .T, pressed = true}).kind, Msg_Kind.Noop)
+}
+
+@(test)
+remote_open_and_close_toggle_the_dialog :: proc(t: ^testing.T) {
+	s: App_State
+	ns, _ := update(s, Msg{kind = .Remote_Open})
+	testing.expect(t, ns.remote.dialog.open)
+
+	ns, _ = update(ns, Msg{kind = .Remote_Close})
+	testing.expect(t, !ns.remote.dialog.open)
+}
+
+@(test)
+remote_load_rejects_an_empty_or_bad_link :: proc(t: ^testing.T) {
+	s: App_State
+	s.remote.dialog.open = true
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	testing.expect(t, ns.remote.dialog.err != "")
+	testing.expect(t, ns.remote.session == nil)
+
+	// A link that parses but has no host must also fail in place, not crash.
+	s2: App_State
+	s2.remote.dialog.link = "lwbsviewer://?studyUid=x"
+	ns2, _ := update(s2, Msg{kind = .Remote_Load})
+	testing.expect(t, ns2.remote.dialog.err != "")
+	testing.expect(t, ns2.remote.session == nil)
+}
+
+@(test)
+remote_clear_empties_the_field_and_error :: proc(t: ^testing.T) {
+	s: App_State
+	s.remote.dialog.link = "http://x"
+	s.remote.dialog.err = "boom"
+	ns, _ := update(s, Msg{kind = .Remote_Clear})
+	testing.expect_value(t, ns.remote.dialog.link, "")
+	testing.expect_value(t, ns.remote.dialog.err, "")
 }

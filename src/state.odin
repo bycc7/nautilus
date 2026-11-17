@@ -79,6 +79,10 @@ App_State :: struct {
 	// Armed measurement tool (toolbar). None means only the modifier
 	// chords measure, which is the pre-toolbar behaviour.
 	tool: Tool,
+
+	// Remote study session (Ctrl+T). `session` is nil until a link loads;
+	// `index` mirrors what the bridge turned into `tree`.
+	remote: Remote_Session_State,
 	err:    string,
 	// last_dir is the directory of the most recent successful open; the
 	// file dialog starts there instead of the home directory, which

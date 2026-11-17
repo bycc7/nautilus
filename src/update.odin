@@ -53,6 +53,13 @@ Msg_Kind :: enum u8 {
 	Clear_Measure,
 	Set_Tool,
 	Erase_Under_Cursor,
+	// Remote study (Ctrl+T).
+	Remote_Open,
+	Remote_Close,
+	Remote_Link,
+	Remote_Load,
+	Remote_Clear,
+	Remote_Poll,
 	Noop,
 }
 
@@ -519,6 +526,28 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 			}
 		}
 
+	case .Remote_Open:
+		ns.remote.dialog.open = true
+		ns.remote.dialog.err = ""
+
+	case .Remote_Close:
+		ns.remote.dialog.open = false
+
+	case .Remote_Link:
+		// The text input hands over a frame-arena string; own it here.
+		if ns.remote.dialog.link != "" do delete(ns.remote.dialog.link)
+		ns.remote.dialog.link = strings.clone(remote_link_buffer)
+
+	case .Remote_Clear:
+		ns.remote.dialog.link = ""
+		ns.remote.dialog.err = ""
+
+	case .Remote_Load:
+		remote_begin_load(&ns)
+
+	case .Remote_Poll:
+		remote_pump(&ns)
+
 	case .Handle_Drop:
 		// The path itself is already parked in `dropped_slot`.
 	case .Noop:
@@ -559,6 +588,10 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 			ns.inspector_w = inspector_width_for_drag(insp_drag.start_w, insp_drag.dx)
 		}
 	}
+	// Remote study: move finished downloads into the cache. Cheap when no
+	// session is open (one nil check).
+	remote_pump(&ns)
+
 	// Cine: keep exactly one tick in flight while playing. Arming here (not
 	// at each entry point) means every way playback can start - Space, the
 	// toolbar, auto-start after a scan - gets a timer, and none doubles up.
