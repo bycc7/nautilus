@@ -66,10 +66,27 @@ remote_install_index :: proc(s: ^App_State, study: ^remote.Study_Index) {
 	}
 	s.tree = remote_tree_from_index(study)
 	s.has_tree = true
+	if s.expanded == nil do s.expanded = make(map[Series_Key]bool)
+	clear(&s.expanded) // indices are tree-scoped
 	s.rows = sidebar_build_rows(&s.tree, &s.expanded)
 	s.selected_row = -1
 	s.remote.total = len(s.tree.entries)
 	s.remote.fetched = 0
+
+	// Drop the previous study's panes and release their pins: the entries
+	// they held belong to the old study and must become evictable again.
+	for &f in s.vframes {
+		if f != nil do frame_cache_unpin(&s.cache, f.key)
+	}
+	s.frame = nil
+	s.vframes = {}
+
+	// Bind the panels to the series the way a directory scan does. Without
+	// this a remote study has no `flips` state: the thumbnails render from
+	// the tree, but clicking one has no series to page and the pane stays
+	// empty until the first frame happens to arrive.
+	assign_slots(s, &s.tree)
+	for vp in 0 ..< layout_count(s.layout) do show_slot(s, vp)
 
 	remote_queue_all(s, true)
 
@@ -157,14 +174,18 @@ remote_pump :: proc(s: ^App_State) {
 				set_status(s, fmt.aprintf("解码失败：%s", ferr))
 				continue
 			}
-			if !frame_cache_put(&s.cache, frame) {
+			// Install the cache's entry, not the caller's copy: the copy
+			// shares `raw` with it, so showing it leaves the pane reading
+			// samples a later eviction frees (the reported self-exit).
+			stored, ok := frame_cache_put(&s.cache, frame)
+			if !ok {
 				free_uncached_frame(frame)
 				continue
 			}
 			// Show the first arrival so the viewport is never blank while
 			// the rest stream in.
-			if s.frame == nil {
-				install_cached(s, frame, s.active_vp)
+			if s.vframes[s.active_vp] == nil {
+				install_cached(s, stored, s.active_vp)
 			}
 		case .Failed:
 			set_status(s, fmt.aprintf("取图失败：%s", ev.err))

@@ -205,7 +205,10 @@ assign_slots :: proc(s: ^App_State, tree: ^Study_Tree) {
 show_slot :: proc(s: ^App_State, vp: int) {
 	if e, ok := flip_current(&s.flips[vp]); ok {
 		show_entry_in(s, e, vp)
-	} else {
+	} else if old := s.vframes[vp]; old != nil {
+		// Release the pin before dropping the pane's pointer, or the entry
+		// stays un-evictable for the rest of the session.
+		frame_cache_unpin(&s.cache, old.key)
 		s.vframes[vp] = nil
 	}
 }
@@ -299,8 +302,11 @@ drain_pool :: proc(s: ^App_State) {
 			continue
 		}
 		frame := r.frame
-		// Cache holds a copy keyed by path; the cache takes ownership.
-		if !frame_cache_put(&s.cache, frame) {
+		// The cache takes ownership and returns the entry it stored. Install
+		// THAT pointer: the caller's copy shares `raw` with it, so showing the
+		// copy leaves the pane reading samples the next eviction frees.
+		stored, ok := frame_cache_put(&s.cache, frame)
+		if !ok {
 			free_uncached_frame(frame)
 			continue
 		}
@@ -308,7 +314,7 @@ drain_pool :: proc(s: ^App_State) {
 		// stay cached for the next visit.
 		vp := clamp(r.vp, 0, MAX_VIEWPORTS - 1)
 		if r.gen != 0 && flip_accept(&s.flips[vp], r.gen) {
-			install_cached(s, frame, vp)
+			install_cached(s, stored, vp)
 		}
 	}
 }
@@ -316,7 +322,14 @@ drain_pool :: proc(s: ^App_State) {
 // install_cached points viewport `vp` at a frame already in the cache.
 // The cache keeps ownership; panels borrow the pointer.
 install_cached :: proc(s: ^App_State, f: ^Cached_Frame, vp: int) {
+	// Release the panel's previous frame, then pin the new one: the painter
+	// reads its samples after `update` returns, so the cache must not evict
+	// it out from under the pane.
+	if old := s.vframes[vp]; old != nil && old != f {
+		frame_cache_unpin(&s.cache, old.key)
+	}
 	s.vframes[vp] = f
+	frame_cache_pin(&s.cache, f.key)
 	vw := &s.viewports[vp]
 	vw.img_w = f.info.cols
 	vw.img_h = f.info.rows

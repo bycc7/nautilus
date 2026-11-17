@@ -114,11 +114,56 @@ frame_cache_key_matches_by_content :: proc(t: ^testing.T) {
 	a := make([]u8, len("d.dcm")); copy(a, "d.dcm"); defer delete(a)
 	b := make([]u8, len("d.dcm")); copy(b, "d.dcm"); defer delete(b)
 
-	testing.expect(t, frame_cache_put(&c, &Cached_Frame{key = Frame_Key{file = string(a), frame = 7}, raw = frame_of_size(4)}))
+	_, put_ok := frame_cache_put(&c, &Cached_Frame{key = Frame_Key{file = string(a), frame = 7}, raw = frame_of_size(4)})
+	testing.expect(t, put_ok)
 	e := frame_cache_get(&c, Frame_Key{file = string(b), frame = 7})
 	testing.expect(t, e != nil, "distinct backing arrays, same content")
 	testing.expect_value(t, frame_cache_len(&c), 1)
 
 	// A different frame index of the same file is a different key.
 	testing.expect(t, frame_cache_get(&c, Frame_Key{file = string(b), frame = 8}) == nil)
+}
+
+@(test)
+frame_cache_never_evicts_a_pinned_entry :: proc(t: ^testing.T) {
+	// The pane displays a cached entry and reads its samples after `update`
+	// returns. Evicting that entry frees memory the painter then touches —
+	// it presented as the app exiting by itself while a remote study
+	// streamed in and overflowed the cache.
+	c: Frame_Cache
+	frame_cache_init(&c, 2, 1 << 30)
+	defer frame_cache_destroy(&c)
+
+	shown := Frame_Key{file = "shown.dcm", frame = 0}
+	_, ok := frame_cache_put(&c, &Cached_Frame{key = shown, raw = frame_of_size(4)})
+	testing.expect(t, ok)
+	frame_cache_pin(&c, shown)
+	testing.expect(t, frame_cache_pinned(&c, shown))
+
+	// Overflow the cache well past its frame cap.
+	for i in 0 ..< 6 {
+		frame_cache_put(&c, &Cached_Frame{
+			key = Frame_Key{file = "stream.dcm", frame = i},
+			raw = frame_of_size(4),
+		})
+	}
+
+	stored := frame_cache_peek(&c, shown)
+	testing.expectf(t, stored != nil, "a pinned entry must survive eviction")
+	if stored != nil {
+		testing.expectf(t, len(stored.raw) == 4,
+			"a pinned entry must keep its samples readable")
+	}
+
+	// Releasing the pin makes it evictable again.
+	frame_cache_unpin(&c, shown)
+	testing.expect(t, !frame_cache_pinned(&c, shown))
+	for i in 10 ..< 16 {
+		frame_cache_put(&c, &Cached_Frame{
+			key = Frame_Key{file = "stream.dcm", frame = i},
+			raw = frame_of_size(4),
+		})
+	}
+	testing.expectf(t, frame_cache_peek(&c, shown) == nil,
+		"an unpinned entry is evictable again")
 }

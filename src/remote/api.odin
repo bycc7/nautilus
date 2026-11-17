@@ -127,13 +127,18 @@ session_poll :: proc(h: ^Session) -> (Event, bool) {
 		return ev, true
 	}
 
-	// Index completion surfaces exactly once.
+	// Index completion surfaces exactly once. The study leaves the session
+	// here: the caller adopts it, and the session must forget it or
+	// `session_close` frees the same allocation a second time (a double free
+	// that killed the app right after a remote study's thumbnails appeared).
 	if h.index_done && !h.index_reported {
 		h.index_reported = true
 		if h.index_failed {
 			return Event{kind = .Failed, err = h.index_err}, true
 		}
-		return Event{kind = .Index_Ready, study = h.study}, true
+		study := h.study
+		h.study = nil
+		return Event{kind = .Index_Ready, study = study}, true
 	}
 
 	// Advance the active request.
@@ -284,16 +289,26 @@ session_finish_conn :: proc(h: ^Session, complete: bool, err: Http_Error) {
 		return
 	}
 
-	// A frame body: hand the bytes over as-is.
+	// A frame body: hand the bytes over as-is. `res.body` is a slice of
+	// `c.buf`, and `session_reset_conn` frees `c.buf` on the way out — so the
+	// bytes must be moved off it first. Handing over the alias meant the UI
+	// read (and freed) memory the connection had already released, which is
+	// the double free behind "the app exits by itself" right after a remote
+	// study's thumbnails appeared.
 	if res.status == 200 {
+		body := res.body
+		if len(body) > 0 {
+			detached := make([]u8, len(body))
+			copy(detached, body)
+			body = detached
+		}
 		append(&h.ready, Fetch_Result{
 			ok = true,
 			series_uid = c.series_uid,
 			image_uid = c.image_uid,
-			bytes = res.body,
+			bytes = body,
 		})
 	} else {
-		if res.body != nil do delete(res.body)
 		append(&h.ready, Fetch_Result{
 			series_uid = c.series_uid,
 			image_uid = c.image_uid,

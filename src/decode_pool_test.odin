@@ -150,7 +150,7 @@ decode_pool_result_survives_eviction :: proc(t: ^testing.T) {
 	for _ in 0 ..< 300 {
 		results := decode_pool_drain(&p)
 		for r in results {
-			if r.frame != nil do _ = frame_cache_put(&cache, r.frame)
+			if r.frame != nil do _, _ = frame_cache_put(&cache, r.frame)
 		}
 		delete(results)
 		if frame_cache_len(&cache) >= 1 && len(results) == 0 {

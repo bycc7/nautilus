@@ -1,0 +1,300 @@
+package nautilus
+
+// End-to-end coverage for the Ctrl+T load: a real localhost PACS answers the
+// index and the instances, and the real `update` loop drives the session.
+//
+// This is the seam the dialog tests cannot reach — the transport, the tree
+// build, the frame install and the cache all run together, which is where the
+// "thumbnails appear but the pane stays empty" report lives.
+
+import "core:fmt"
+import "core:net"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import remote "remote"
+
+// Fake_Pacs is a one-shot HTTP server: the index path returns `index`, every
+// other path returns `dicom`.
+Fake_Pacs :: struct {
+	socket: net.TCP_Socket,
+	port:   int,
+	thread: ^thread.Thread,
+	stop:   bool,
+	lock:   sync.Mutex,
+	index:  string,
+	dicom:  []u8,
+}
+
+Fake_Pacs_Conn :: struct {
+	pacs:   ^Fake_Pacs,
+	client: net.TCP_Socket,
+}
+
+fake_pacs_serve_conn :: proc(t: ^thread.Thread) {
+	cc := cast(^Fake_Pacs_Conn)t.data
+	defer free(cc)
+	buf: [8192]u8
+	n, _ := net.recv_tcp(cc.client, buf[:])
+	req := string(buf[:max(n, 0)])
+
+	body: []u8
+	if strings.contains(req, "/study/json/index") {
+		body = transmute([]u8)cc.pacs.index
+	} else {
+		body = cc.pacs.dicom
+	}
+	head := fmt.aprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(body))
+	_, _ = net.send_tcp(cc.client, transmute([]u8)head)
+	_, _ = net.send_tcp(cc.client, body)
+	net.close(cc.client)
+}
+
+fake_pacs_run :: proc(t: ^thread.Thread) {
+	pacs := cast(^Fake_Pacs)t.data
+	for {
+		sync.lock(&pacs.lock)
+		stop := pacs.stop
+		sync.unlock(&pacs.lock)
+		if stop do return
+
+		client, _, cerr := net.accept_tcp(pacs.socket)
+		if cerr != nil do continue
+		c := thread.create(fake_pacs_serve_conn)
+		cc := new(Fake_Pacs_Conn)
+		cc^ = Fake_Pacs_Conn{pacs = pacs, client = client}
+		c.data = cc
+		thread.start(c)
+		thread.destroy(c)
+	}
+}
+
+fake_pacs_start :: proc(index: string, dicom: []u8, base: int) -> ^Fake_Pacs {
+	pacs := new(Fake_Pacs)
+	pacs.index = index
+	pacs.dicom = dicom
+	for p in base ..< base + 40 {
+		sock, err := net.listen_tcp(net.Endpoint{
+			address = net.IP4_Address{127, 0, 0, 1}, port = p,
+		})
+		if err == nil {
+			pacs.socket = sock
+			pacs.port = p
+			break
+		}
+	}
+	if pacs.port == 0 do panic("fake pacs: no free port")
+
+	pacs.thread = thread.create(fake_pacs_run)
+	pacs.thread.data = pacs
+	thread.start(pacs.thread)
+	return pacs
+}
+
+fake_pacs_stop :: proc(pacs: ^Fake_Pacs) {
+	sync.lock(&pacs.lock)
+	pacs.stop = true
+	sync.unlock(&pacs.lock)
+	if p, e := net.dial_tcp(net.Endpoint{
+		address = net.IP4_Address{127, 0, 0, 1}, port = pacs.port,
+	}); e == nil {
+		net.close(p)
+	}
+	thread.join(pacs.thread)
+	thread.destroy(pacs.thread)
+	net.close(pacs.socket)
+	free(pacs)
+}
+
+// fake_pacs_index builds an index whose single series holds `images` frames.
+// Written with explicit writes: `sbprintf` treats `{` as a format spec.
+fake_pacs_index :: proc(images: int) -> string {
+	b := strings.builder_make()
+	strings.write_string(&b,
+		`{"code":"200","data":[{"pat":{"patientName":"P","patientID":"PID"},` +
+		`"std":{"studyUID":"STUDY","studyDescription":"远端检查"},` +
+		`"sers":{"S1":{"seriesUID":"S1","seriesNumber":"1","modality":"CR",` +
+		`"seriesDescription":"AP","imgs":{`)
+	for i in 1 ..= images {
+		if i > 1 do strings.write_string(&b, ",")
+		fmt.sbprintf(&b,
+			`"I%d":{{"imageUID":"I%d","imageNumber":"%d","width":"2","height":"2"}}`,
+			i, i, i)
+	}
+	strings.write_string(&b, "}}}}]}")
+	return strings.to_string(b)
+}
+
+// fake_pacs_link is the dialog link that points at `pacs`.
+fake_pacs_link :: proc(pacs: ^Fake_Pacs) -> string {
+	return fmt.aprintf(
+		"http://127.0.0.1:%d/pacsviewer/study-viewer?studyUid=STUDY&orgCode=o" +
+		"&systemCode=s&pacsType=01&token=tk", pacs.port)
+}
+
+// remote_e2e_state builds the state the app has at Ctrl+T, with a cache small
+// enough that a streamed study evicts while the pane still shows a frame.
+remote_e2e_state :: proc(max_frames: int) -> App_State {
+	s: App_State
+	frame_cache_init(&s.cache, max_frames, 512 * 1024 * 1024)
+	s.sidebar_open = true
+	s.layout = .Single
+	return s
+}
+
+// remote_e2e_drive pumps `update` until the study is installed and no work is
+// left, or `budget` frames pass. It returns the number of frames pumped.
+remote_e2e_drive :: proc(t: ^testing.T, s: ^App_State, budget: int) -> int {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
+
+	for i in 0 ..< budget {
+		ns, _ := update(s^, Msg{kind = .Remote_Poll})
+		s^ = ns
+		if s.remote.session != nil && !remote_needs_poll(s^) && s.remote.fetched > 0 {
+			return i + 1
+		}
+		time.sleep(2 * time.Millisecond)
+	}
+	return budget
+}
+
+@(test)
+remote_load_shows_the_first_frame_in_the_pane :: proc(t: ^testing.T) {
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(1), dicom, 49101)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(16)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs) // state_destroy frees it
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	testing.expectf(t, s.remote.loading != nil, "Load must open a session")
+
+	remote_e2e_drive(t, &s, 400)
+
+	testing.expectf(t, s.has_tree, "the index must build the sidebar tree")
+	testing.expectf(t, s.remote.index != nil, "the index must be adopted")
+	testing.expectf(t, s.remote.fetched > 0, "at least one frame must decode")
+
+	// Paging/selection must be wired: the remote install has to bind panels
+	// to series the way a directory scan does, or clicking a thumbnail does
+	// nothing and the pane has no series to page.
+	testing.expectf(t, len(s.flips[s.active_vp].frames) > 0,
+		"the active pane must be bound to the study's first series")
+
+	// The report: thumbnails appear but the pane stays empty.
+	testing.expectf(t, s.vframes[s.active_vp] != nil,
+		"the first arrival must reach the active pane")
+
+	// The pane must borrow the CACHE's entry. `frame_cache_put` shallow-copies
+	// the struct, so handing the caller's pointer to `install_cached` makes
+	// the pane and the cache share `raw`; on eviction the cache frees samples
+	// the painter still reads — the reported self-exit.
+	if f := s.vframes[s.active_vp]; f != nil {
+		testing.expectf(t, frame_cache_peek(&s.cache, f.key) == f,
+			"the pane must borrow the cache's entry, not a caller copy")
+	}
+	if s.vframes[s.active_vp] != nil {
+		f := s.vframes[s.active_vp]
+		testing.expectf(t, len(f.raw) > 0, "the pane's frame must still own samples")
+		testing.expectf(t, f.info.cols == 2 && f.info.rows == 2,
+			"the pane must show the remote frame's geometry, got %dx%d",
+			f.info.cols, f.info.rows)
+	}
+}
+
+@(test)
+remote_pane_survives_cache_eviction :: proc(t: ^testing.T) {
+	// A streamed study overflows a small cache. The pane keeps pointing at
+	// whatever it was handed, so an evicted entry must not free samples the
+	// pane still reads — that is a use-after-free, and the report's "the app
+	// exits on its own" is exactly that crash.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(6), dicom, 49161)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(2) // two frames of room for six frames of study
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs) // state_destroy frees it
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	remote_e2e_drive(t, &s, 600)
+
+	testing.expectf(t, s.remote.fetched >= 4,
+		"the study must stream in, got %d frames", s.remote.fetched)
+	testing.expectf(t, frame_cache_len(&s.cache) <= 2,
+		"the cache must honour its frame cap")
+
+	f := s.vframes[s.active_vp]
+	testing.expectf(t, f != nil, "the pane must keep a frame")
+	if f == nil do return
+
+	// The pane must point at the CACHE's entry, not at the caller's copy.
+	// `frame_cache_put` shallow-copies the struct, so a pane holding the
+	// caller's pointer shares `raw` with the cache entry; when the entry is
+	// evicted the cache frees those samples and the painter reads freed
+	// memory (the reported crash).
+	stored := frame_cache_peek(&s.cache, f.key)
+	testing.expectf(t, stored != nil, "the pane's frame must still be cached")
+	if stored != nil {
+		testing.expectf(t, stored == f,
+			"the pane must borrow the cache's entry, not a caller copy")
+	}
+}
+
+@(test)
+remote_pane_reads_only_live_memory :: proc(t: ^testing.T) {
+	// The reported symptom was the app exiting on its own a moment after the
+	// thumbnails appeared. The pane's painter reads `frame.raw` every frame
+	// after `update` returns, so if the cache frees the displayed entry the
+	// next paint touches freed memory. Run the whole load under the debug
+	// allocator, which turns that into a hard error instead of a silent
+	// crash, and keep painting past the point where the cache is full.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(8), dicom, 49221)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(1) // one frame of room for eight frames of study
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs) // state_destroy frees it
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	remote_e2e_drive(t, &s, 800)
+
+	// Paint-equivalent read: this is what `paint_viewport` does with the
+	// frame the pane holds, once per UI frame, forever.
+	for _ in 0 ..< 40 {
+		if f := s.vframes[s.active_vp]; f != nil {
+			sum := u64(0)
+			for b in f.raw do sum += u64(b)
+			testing.expectf(t, len(f.raw) > 0, "samples must stay readable")
+		}
+		sync.lock(&update_calling_tests)
+		ns2, _ := update(s, Msg{kind = .Remote_Poll})
+		sync.unlock(&update_calling_tests)
+		s = ns2
+		time.sleep(1 * time.Millisecond)
+	}
+}

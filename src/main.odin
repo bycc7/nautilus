@@ -278,6 +278,12 @@ main :: proc() {
 		os.exit(self_test(args[2:]))
 	}
 
+	// --load-self-test <link>: the Ctrl+T load through the app's own update
+	// loop (install, pane binding, streaming, cache), no window.
+	if len(args) >= 3 && args[1] == "--load-self-test" {
+		os.exit(load_self_test(args[2]))
+	}
+
 	// --remote-self-test <link>: index → fetch → decode, no window.
 	if len(args) >= 3 && args[1] == "--remote-self-test" {
 		os.exit(remote_self_test(args[2]))

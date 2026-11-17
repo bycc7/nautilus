@@ -1,0 +1,92 @@
+package nautilus
+
+// `--load-self-test <link>`: the Ctrl+T load as the app performs it, without
+// a window. It drives the real `update` loop — session, index install, pane
+// binding, streaming fetch, frame cache — and then keeps polling the way the
+// run loop does, so an ownership bug in that path fails here instead of
+// closing the user's window a second after the thumbnails appear.
+//
+// Unlike `--remote-self-test` (which talks to the `remote` package directly),
+// this exercises the app's own install/paint contract.
+
+import "core:fmt"
+import "core:time"
+import remote "remote"
+
+load_self_test :: proc(link: string) -> int {
+	s := state_init()
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fmt.aprintf("%s", link)
+
+	s, _ = update(s, Msg{kind = .Remote_Load})
+	if s.remote.loading == nil {
+		fmt.eprintfln("FAIL  会话未建立: %s", s.remote.dialog.err)
+		return 1
+	}
+	fmt.println("load   索引请求已发出")
+
+	// Phase 1: wait for the index to install. The run loop wakes update once
+	// per frame while the transport has work; do the same here.
+	deadline := time.tick_now()
+	for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 20000 {
+		s, _ = update(s, Msg{kind = .Remote_Poll})
+		if s.has_tree do break
+		if s.remote.dialog.err != "" {
+			fmt.eprintfln("FAIL  索引: %s", s.remote.dialog.err)
+			return 1
+		}
+		time.sleep(2 * time.Millisecond)
+	}
+	if !s.has_tree {
+		fmt.eprintfln("FAIL  索引超时")
+		return 1
+	}
+	fmt.printfln("index  %s · %d 序列 · %d 帧",
+		s.remote.index.study_desc, len(s.remote.index.series), s.remote.total)
+
+	if len(s.flips[s.active_vp].frames) == 0 {
+		fmt.eprintfln("FAIL  窗格未绑定序列（点击缩略图将无反应）")
+		return 1
+	}
+	fmt.printfln("bind   窗格 0 → %d 帧", len(s.flips[s.active_vp].frames))
+
+	// Phase 2: stream the frames. Read the pane's samples every iteration —
+	// that is exactly what the painter does after `update` returns.
+	checks := 0
+	deadline = time.tick_now()
+	for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 20000 {
+		s, _ = update(s, Msg{kind = .Remote_Poll})
+
+		if f := s.vframes[s.active_vp]; f != nil {
+			if len(f.raw) == 0 {
+				fmt.eprintfln("FAIL  窗格帧没有样本")
+				return 1
+			}
+			sum := u64(0)
+			for b in f.raw do sum += u64(b)
+			checks += 1
+			_ = sum
+		}
+		if !remote_needs_poll(s) && s.remote.fetched > 0 do break
+		time.sleep(2 * time.Millisecond)
+	}
+
+	f := s.vframes[s.active_vp]
+	if f == nil {
+		fmt.eprintfln("FAIL  窗格无数据（缩略图出现但窗格为空）")
+		return 1
+	}
+	fmt.printfln("pane   %dx%d  %d 样本  %d 次读取",
+		f.info.cols, f.info.rows, len(f.raw), checks)
+	fmt.printfln("fetch  %d/%d 帧 · 缓存 %d 帧",
+		s.remote.fetched, s.remote.total, frame_cache_len(&s.cache))
+
+	if checks == 0 {
+		fmt.eprintfln("FAIL  窗格从未被绘制")
+		return 1
+	}
+	fmt.println("LOAD SELF-TEST OK")
+	return 0
+}
