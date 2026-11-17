@@ -8,6 +8,7 @@ package nautilus
 // (0028,0010) Rows or (0028,0100) BitsAllocated.
 
 import "core:fmt"
+import "core:strings"
 import "core:unicode/utf8"
 import d "../vendor/dicom"
 
@@ -98,10 +99,13 @@ format_element_value :: proc(doc: ^d.Document, e: d.Element,
 	raw := d.document_value(doc, e)
 	// Binary VRs never take the text path: `text_utf8` would salvage random
 	// bytes into valid UTF-8 and print mojibake where a byte count belongs.
-	if !vr_is_binary(vr) {
-		if text := text_utf8(doc, e); text != "" && looks_like_text(text) {
-			return truncate_utf8(text, max_chars, allocator)
+	// Short ones show their bytes the way every dump tool does.
+	if vr_is_binary(vr) {
+		if hex := format_binary_hex(raw, allocator); hex != "" {
+			return hex
 		}
+	} else if text := text_utf8(doc, e); text != "" && looks_like_text(text) {
+		return truncate_utf8(text, max_chars, allocator)
 	}
 	if len(raw) == 0 do return ""
 	return fmt.aprintf("<%d bytes>", len(raw), allocator = allocator)
@@ -298,4 +302,34 @@ vr_tone :: proc(vr: d.VR) -> Vr_Tone {
 	if vr_is_binary(vr) do return .Binary
 	if numeric_vr_kind(vr) != .None do return .Numeric
 	return .Text
+}
+
+// BINARY_HEX_MAX is the longest byte run shown as hex pairs. Beyond it a
+// count reads better than a wall of hex in a one-line cell.
+BINARY_HEX_MAX :: 8
+
+HEX_DIGITS: string = "0123456789ABCDEF"
+
+// format_binary_hex renders a short binary value as backslash-separated
+// uppercase hex pairs, the dcmdump convention (FileMetaInformationVersion
+// reads "00\01"). Returns "" past the threshold so the caller falls back
+// to the byte count.
+format_binary_hex :: proc(raw: []u8, allocator := context.allocator) -> string {
+	n := len(raw)
+	if n == 0 || n > BINARY_HEX_MAX do return ""
+	// NOTE: Odin's two-variable for-in binds (value, index), not
+	// (index, value) — `for i, b` here once bound the byte to `i` and the
+	// INDEX to `b`, printing "00\01\02" for {0F,A5,30}.
+	buf: [BINARY_HEX_MAX * 3]u8
+	w := 0
+	for b, i in raw {
+		if i > 0 {
+			buf[w] = '\\'
+			w += 1
+		}
+		buf[w] = HEX_DIGITS[b >> 4]
+		buf[w + 1] = HEX_DIGITS[b & 0xF]
+		w += 2
+	}
+	return strings.clone(string(buf[:w]), allocator)
 }

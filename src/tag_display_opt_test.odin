@@ -208,3 +208,22 @@ meta_elements_resolve_keywords :: proc(t: ^testing.T) {
 	testing.expect_value(t, tag_keyword_or_private(0x00020010), "TransferSyntaxUID")
 	testing.expect_value(t, tag_keyword_or_private(0x00020002), "MediaStorageSOPClassUID")
 }
+
+// ---------------------------------------------------------------------------
+// Short binary values show their bytes, not a byte count.
+//
+// (0002,0001) OB FileMetaInformationVersion holds 00 01 — every DICOM dump
+// tool prints "00\01" for it. The mojibake fix made ALL binary VRs read
+// "<N bytes>", which is right for a 29 KB overlay and useless here.
+
+@(test)
+short_binary_values_render_as_hex_pairs :: proc(t: ^testing.T) {
+	// The canonical file-meta version marker.
+	testing.expect_value(t, format_binary_hex([]u8{0x00, 0x01}), "00\\01")
+	// Uppercase hex, backslash separated, in file order.
+	testing.expect_value(t, format_binary_hex([]u8{0x0F, 0xA5, 0x30}), "0F\\A5\\30")
+	// Longer than the threshold stays a byte count (handled by the caller).
+	testing.expect_value(t, format_binary_hex(make([]u8, 9)), "")
+	// Empty renders nothing.
+	testing.expect_value(t, format_binary_hex(nil), "")
+}
