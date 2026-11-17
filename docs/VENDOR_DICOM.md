@@ -53,6 +53,30 @@ odin test src -o:speed
 # 6. 用真实语料核对显示层（见下）
 ```
 
+## 关键字表（src/tag_keywords.odin）
+
+由 `D:/Odin/odin-dcm/tools/gen_tag_keywords.py` 生成，**不是** `gen_dict.py**：
+
+```bash
+cd D:/Odin
+python odin-dcm/tools/gen_tag_keywords.py Nautilus/src/tag_keywords.odin
+```
+
+生成两张表：
+
+| 表 | 来源 | 查找方式 |
+| --- | --- | --- |
+| `TAG_KEYWORDS`（5088 条） | pydicom `DicomDictionary` 精确条目 | 按 tag 二分 |
+| `TAG_KEYWORD_REPEATERS`（88 条） | pydicom `RepeatersDictionary` 掩码条目 | 精确表未命中后线性扫 `(key & mask) == val` |
+
+**历史坑**：第一版只遍历精确字典。Overlay（60xx）、Curve（50xx）以及
+`0020,31xx` / `0028,04x0` / `1010,xxxx` 这些掩码族在 pydicom 里**只存在于
+RepeatersDictionary**，于是 `(6000,0010)` 等全部显示 `UnknownTag`——尽管解析库
+的 `dict_table.odin` 一直能正确解出它们的 VR（那边的生成器处理了 repeaters）。
+
+判断方法：如果 VR 列正确而 KEYWORD 列是 `UnknownTag`，先看 tag 是否落在
+6000-60FF / 5000-50FF 等重复组，再检查表是否含对应掩码条目。
+
 ## 显示层自检命令
 
 `--dump-tags` 用与 Tag 表完全相同的格式化路径打印所有根元素，可直接与 `dcmvalues` 对照：
