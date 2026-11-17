@@ -8,6 +8,8 @@ package remote
 //   * a request queued for a generation the user has paged past is dropped
 //     before it costs bandwidth.
 
+import "core:mem"
+import "core:runtime"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -54,6 +56,14 @@ fetch_pool_create :: proc(workers: int) -> ^Fetch_Pool {
 	pool.max_in_flight = workers
 	for _ in 0 ..< workers {
 		t := thread.create(proc(t: ^thread.Thread) {
+			arena: mem.Arena
+			mem.arena_init(&arena, make([]byte, 256 * 1024, runtime.default_allocator()))
+			context.allocator = mem.arena_allocator(&arena)
+			context.temp_allocator = context.allocator
+			defer {
+				mem.arena_free_all(&arena)
+				delete(arena.data, runtime.default_allocator())
+			}
 			fetch_worker(cast(^Fetch_Pool)t.data)
 		})
 		t.data = pool
@@ -117,10 +127,26 @@ fetch_pool_bump_generation :: proc(pool: ^Fetch_Pool) {
 	sync.unlock(&pool.lock)
 }
 
+// fetch_pool_try takes a finished result without blocking.
+fetch_pool_try :: proc(pool: ^Fetch_Pool) -> (Fetch_Result, bool) {
+	sync.lock(&pool.lock)
+	defer sync.unlock(&pool.lock)
+	if len(pool.results) == 0 do return {}, false
+	res := pool.results[0]
+	ordered_remove(&pool.results, 0)
+	return res, true
+}
+
 // fetch_pool_wait blocks until one result is available (or the timeout
 // expires). The caller owns `bytes` on success.
 fetch_pool_wait :: proc(pool: ^Fetch_Pool, timeout_ms: int) -> Fetch_Result {
 	start := time.tick_now()
+
+	if timeout_ms <= 0 {
+		res, ok := fetch_pool_try(pool)
+		if ok do return res
+		return {}
+	}
 
 	sync.lock(&pool.lock)
 	defer sync.unlock(&pool.lock)

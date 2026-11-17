@@ -85,6 +85,7 @@ Remote_Image :: struct {
 
 // Event is what the session hands back to the main thread.
 Event_Kind :: enum u8 {
+	None, // nothing pending (poll returned empty)
 	Index_Ready,
 	Frame_Ready,
 	Failed,
