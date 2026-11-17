@@ -103,7 +103,6 @@ remote_queue_all :: proc(s: ^App_State, visible_first: bool) {
 // first one is shown so the user sees an image without clicking.
 remote_pump :: proc(s: ^App_State) {
 	if s.remote.session == nil do return
-	if n := remote.session_pump_pool(s.remote.session); n == 0 do return
 
 	for {
 		ev, got := remote.session_poll(s.remote.session)

@@ -61,3 +61,15 @@ request_target_defaults_to_port_80 :: proc(t: ^testing.T) {
 	if ep.port == 0 do ep.port = 80
 	testing.expect_value(t, ep.port, 80)
 }
+
+// The hospital server answers chunked with keep-alive: EOF never arrives, so
+// completeness must come from the terminating zero chunk.
+@(test)
+chunked_response_is_complete_at_the_zero_chunk :: proc(t: ^testing.T) {
+	full := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"a\":1}\r\n0\r\n\r\n"
+	testing.expect(t, chunked_complete(transmute([]u8)full))
+
+	// A chunk still in flight is not complete.
+	partial := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"a\":1"
+	testing.expect(t, !chunked_complete(transmute([]u8)partial))
+}

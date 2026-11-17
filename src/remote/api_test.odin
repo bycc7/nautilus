@@ -121,6 +121,7 @@ session_opens_and_reports_the_index :: proc(t: ^testing.T) {
 		study_uid = "STUDY", org_code = "o", system_code = "s", pacs_type = "01", token = "tk"})
 	testing.expect_value(t, err, Session_Error.None)
 
+	// The index arrives asynchronously; wait for it before touching state.
 	ev := session_wait(h, 5000)
 	testing.expect_value(t, ev.kind, Event_Kind.Index_Ready)
 	testing.expect(t, ev.study != nil)
@@ -185,6 +186,7 @@ session_reports_index_failure :: proc(t: ^testing.T) {
 		study_uid = "STUDY", org_code = "o", system_code = "s", pacs_type = "01", token = "tk"})
 	testing.expect_value(t, err, Session_Error.None)
 
+	// The index arrives asynchronously; wait for it before touching state.
 	ev := session_wait(h, 5000)
 	testing.expect_value(t, ev.kind, Event_Kind.Failed)
 	testing.expect(t, len(ev.err) > 0)

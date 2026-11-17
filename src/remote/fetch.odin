@@ -55,17 +55,7 @@ fetch_pool_create :: proc(workers: int) -> ^Fetch_Pool {
 	pool := new(Fetch_Pool)
 	pool.max_in_flight = workers
 	for _ in 0 ..< workers {
-		t := thread.create(proc(t: ^thread.Thread) {
-			arena: mem.Arena
-			mem.arena_init(&arena, make([]byte, 256 * 1024, runtime.default_allocator()))
-			context.allocator = mem.arena_allocator(&arena)
-			context.temp_allocator = context.allocator
-			defer {
-				mem.arena_free_all(&arena)
-				delete(arena.data, runtime.default_allocator())
-			}
-			fetch_worker(cast(^Fetch_Pool)t.data)
-		})
+		t := thread.create(fetch_pool_thread)
 		t.data = pool
 		thread.start(t)
 		append(&pool.threads, t)
@@ -195,7 +185,11 @@ fetch_worker :: proc(pool: ^Fetch_Pool) {
 		}
 		if herr == .None && res.status == 200 {
 			out.ok = true
-			out.bytes = res.body
+			// The bytes cross threads (worker -> main) and are freed there,
+			// so they must not live on this thread's arena.
+			out.bytes = make([]u8, len(res.body), runtime.default_allocator())
+			copy(out.bytes, res.body)
+			if res.body != nil do delete(res.body)
 		} else {
 			if herr == .None do out.err = .Recv // non-200 surfaced as a failed fetch
 			if res.body != nil do delete(res.body)
@@ -258,4 +252,19 @@ concat_paths :: proc(parts: ..string) -> string {
 		at += len(p)
 	}
 	return string(out)
+}
+
+// fetch_pool_thread is file-level for the same reason as the session's:
+// thread entry points must not be per-call closures.
+fetch_pool_thread :: proc(t: ^thread.Thread) {
+	context = runtime.default_context()
+	arena: mem.Arena
+	mem.arena_init(&arena, make([]byte, 256 * 1024, runtime.default_allocator()))
+	context.allocator = mem.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+	defer {
+		mem.arena_free_all(&arena)
+		delete(arena.data, runtime.default_allocator())
+	}
+	fetch_worker(cast(^Fetch_Pool)t.data)
 }

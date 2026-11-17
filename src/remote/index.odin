@@ -154,3 +154,14 @@ json_float :: proc(v: json.Value) -> (f: f64, ok: bool) {
 	}
 	return 0, false
 }
+
+// json_parse_message reads just the `message` field, for error bodies that
+// are not shaped like a successful index.
+json_parse_message :: proc(raw: []u8) -> (string, Index_Error) {
+	value, perr := json.parse(raw, .JSON, false, context.temp_allocator)
+	if perr != .None do return "", .Malformed
+	defer json.destroy_value(value, context.temp_allocator)
+	root, ok := value.(json.Object)
+	if !ok do return "", .Malformed
+	return json_string(root["message"]), .None
+}

@@ -1,155 +1,365 @@
 package remote
 
-// The session is the one object the application holds (spec §3.2): it owns
-// the index request, the fetch pool, and the event queue the main thread
-// drains. Everything here is safe to call from the main thread; network and
-// decode work happens on the pool's workers.
+// The session drives one non-blocking socket at a time from the caller's
+// thread. There is no worker thread and therefore no cross-thread ownership:
+// every byte is allocated and freed by the thread that owns the session.
+//
+// This replaced a threaded design whose memory crossed thread boundaries —
+// arena-allocated bodies freed elsewhere corrupted the heap, which surfaced
+// as intermittent segmentation faults. A state machine is also what the app
+// wants: `poll` is called once per frame and never blocks.
 
 import "core:mem"
-import "core:runtime"
+import "core:net"
+import "core:strconv"
 import "core:strings"
-import "core:sync"
-import "core:thread"
 import "core:time"
 
 Session_Error :: enum u8 {
 	None,
 	Bad_Endpoint,
-	Thread,
+}
+
+// Conn is one in-flight HTTP request. Exactly one is active per session at
+// a time, which keeps the state machine small and the ordering obvious.
+Conn :: struct {
+	socket:   net.TCP_Socket,
+	active:   bool,
+	request:  string, // owned; the bytes already written
+	sent:     int,
+	buf:      [dynamic]u8, // owned; response bytes accumulated so far
+	// tag identifies what this request is for, so the finished body can be
+	// routed: "" for the index, "series/image" for a frame.
+	series_uid: string,
+	image_uid:  string,
 }
 
 Session :: struct {
-	endpoint:  Endpoint,
-	pool:      ^Fetch_Pool,
-	lock:      sync.Mutex,
-	cond:      sync.Cond,
-	events:    [dynamic]Event,
-	study:     ^Study_Index, // owned; handed to the app on Index_Ready
-	index_thread: ^thread.Thread,
-	stopping:  bool,
-	closed:    bool,
-	// prefetch bookkeeping: which images are already queued or delivered
-	requested: map[string]bool,
+	endpoint: Endpoint,
+	// index request state
+	index_done:     bool,
+	index_reported: bool,
+	index_failed: bool,
+	index_err:    string, // owned
+	study:        ^Study_Index,
+	// frame queue: what to fetch, in priority order
+	queue:        [dynamic]Fetch_Job,
+	requested:    map[string]bool,
+	// the one active connection
+	conn:         Conn,
+	// finished frame results awaiting pickup
+	ready:        [dynamic]Fetch_Result,
+	fetched:      int,
+	closed:       bool,
+	// throttle: don't spin the socket faster than this
+	last_pump:    time.Tick,
 }
 
-session_open :: proc(ep: Endpoint, workers := 6) -> (h: ^Session, err: Session_Error) {
+// session_open parses nothing — the caller passes an Endpoint from
+// parse_link — and issues the index request immediately.
+session_open :: proc(ep: Endpoint) -> (h: ^Session, err: Session_Error) {
 	if ep.host == "" || ep.study_uid == "" do return nil, .Bad_Endpoint
 
 	h = new(Session)
 	h.endpoint = ep
-	h.pool = fetch_pool_create(workers)
 	h.requested = make(map[string]bool)
-
-	// The index is fetched synchronously: it is one request, and doing it
-	// here keeps the handle usable the moment open returns (the app shows
-	// the tree immediately instead of polling for it).
-	session_fetch_index(h)
+	session_start_index(h)
 	return h, .None
 }
 
-session_fetch_index :: proc(h: ^Session) {
-	path := index_path(h.endpoint)
-	headers := endpoint_headers(h.endpoint)
-	res, herr := http_get(h.endpoint.host, path, headers)
-	defer if res.headers != nil do delete(res.headers)
-
-	if herr != .None {
-		session_push(h, Event{kind = .Failed, err = http_error_text(herr)})
+// session_start_index opens the socket and writes the request.
+session_start_index :: proc(h: ^Session) {
+	host := h.endpoint.host
+	endpoint, ok := net.parse_endpoint(host)
+	if !ok {
+		h.index_done = true
+		h.index_failed = true
+		h.index_err = "服务器地址无效"
 		return
 	}
-	if res.status != 200 {
-		session_push(h, Event{kind = .Failed,
-			err = concat_paths("索引请求返回 HTTP ", itoa_int(res.status))})
+	if endpoint.port == 0 do endpoint.port = 80
+
+	sock, cerr := net.dial_tcp(endpoint)
+	if cerr != nil {
+		h.index_done = true
+		h.index_failed = true
+		h.index_err = "无法连接服务器"
 		return
 	}
+	// Non-blocking from here on: the main thread never waits on the wire.
+	_ = net.set_blocking(sock, false)
 
-	// The study outlives this worker and is freed by the main thread, so it
-	// must live on the process heap — a thread-local/temp allocator would be
-	// freed from another thread and corrupt the heap.
-	idx, ierr := parse_index(res.body, runtime.default_allocator())
-	if res.body != nil do delete(res.body)
-	if ierr != .None {
-		session_push(h, Event{kind = .Failed, err = index_error_text(ierr)})
-		return
-	}
-
-	study := new(Study_Index)
-	study^ = idx
-	sync.lock(&h.lock)
-	h.study = study
-	sync.unlock(&h.lock)
-
-	session_push(h, Event{kind = .Index_Ready, study = study})
-}
-
-// session_wait blocks for the next event (or the timeout). Frame_Ready
-// carries bytes the caller must delete.
-session_wait :: proc(h: ^Session, timeout_ms: int) -> Event {
-	if h == nil do return {}
-
-	// Poll rather than park on the condition variable: results arrive from
-	// the fetch pool, which signals its own condvar, not this one. A short
-	// sleep between probes keeps the main thread responsive without a busy
-	// spin (the app calls this once per frame anyway).
-	start := time.tick_now()
-	budget := time.Duration(timeout_ms) * time.Millisecond
-
-	for {
-		session_pump_pool(h)
-
-		sync.lock(&h.lock)
-		if len(h.events) > 0 {
-			ev := h.events[0]
-			ordered_remove(&h.events, 0)
-			sync.unlock(&h.lock)
-			return ev
-		}
-		closed := h.closed
-		sync.unlock(&h.lock)
-		if closed do return {}
-
-		elapsed := time.tick_diff(start, time.tick_now())
-		if elapsed >= budget do return {}
-		time.sleep(1 * time.Millisecond)
+	req := build_request(h.endpoint, index_path(h.endpoint))
+	h.conn = Conn{
+		socket = sock,
+		active = true,
+		request = req,
 	}
 }
 
-// session_poll is the non-blocking form the app calls once per frame.
+// build_request renders a GET with the four hospital headers.
+build_request :: proc(ep: Endpoint, path: string) -> string {
+	return concat_paths("GET ", path, " HTTP/1.1\r\nHost: ", ep.host,
+		"\r\nOrgCode: ", ep.org_code,
+		"\r\nSystemCode: ", ep.system_code,
+		"\r\nPacstype: ", ep.pacs_type,
+		"\r\nToken: ", ep.token,
+		"\r\nConnection: close\r\n\r\n")
+}
+
+// session_poll advances the state machine once. The caller invokes it every
+// frame; it never blocks.
 session_poll :: proc(h: ^Session) -> (Event, bool) {
-	ev := session_wait(h, 0)
-	return ev, ev.kind != .None
+	if h == nil || h.closed do return {}, false
+
+	// Finished frames first: they are what the UI wants.
+	if len(h.ready) > 0 {
+		res := h.ready[0]
+		ordered_remove(&h.ready, 0)
+		ev := Event{series_uid = res.series_uid, image_uid = res.image_uid}
+		if res.ok {
+			ev.kind = .Frame_Ready
+			ev.bytes = res.bytes
+		} else {
+			ev.kind = .Failed
+			ev.err = http_error_text(res.err)
+		}
+		return ev, true
+	}
+
+	// Index completion surfaces exactly once.
+	if h.index_done && !h.index_reported {
+		h.index_reported = true
+		if h.index_failed {
+			return Event{kind = .Failed, err = h.index_err}, true
+		}
+		return Event{kind = .Index_Ready, study = h.study}, true
+	}
+
+	// Advance the active request.
+	if h.conn.active {
+		session_advance_conn(h)
+	}
+
+	// Otherwise start the next queued frame.
+	if !h.conn.active && len(h.queue) > 0 {
+		job := h.queue[0]
+		ordered_remove(&h.queue, 0)
+		session_start_frame(h, job)
+	}
+	return {}, false
 }
 
+// session_advance_conn performs one non-blocking read/write step.
+session_advance_conn :: proc(h: ^Session) {
+	c := &h.conn
+
+	// Write whatever is still unsent.
+	for c.sent < len(c.request) {
+		n, err := net.send_tcp(c.socket, transmute([]u8)c.request[c.sent:])
+		if err != nil {
+			if err == .Would_Block do return
+			session_finish_conn(h, false, .Send)
+			return
+		}
+		if n <= 0 do return
+		c.sent += n
+	}
+
+	// Read. A non-blocking socket reports "nothing yet" in several ways
+	// (Would_Block, Interrupted, even None with n == 0); only a closed
+	// connection or a hard error ends the request.
+	chunk: [64 * 1024]u8
+	for {
+		n, rerr := net.recv_tcp(c.socket, chunk[:])
+		if n > 0 {
+			append(&c.buf, ..chunk[:n])
+			continue
+		}
+		#partial switch rerr {
+		case .Connection_Closed:
+			session_finish_conn(h, true, .None)
+			return
+		case .Would_Block, .Interrupted, .None:
+			// The body may already be complete even though the peer has not
+			// closed: a Content-Length response is finished the moment the
+			// announced bytes are in hand.
+			if response_complete(c.buf[:]) {
+				session_finish_conn(h, true, .None)
+			}
+			return
+		case:
+			session_finish_conn(h, false, .Recv)
+			return
+		}
+	}
+}
+
+// index_message_from_body pulls the server's "message" field out of an
+// error body, so the dialog shows the real reason instead of a status code.
+index_message_from_body :: proc(body: []u8) -> string {
+	if len(body) == 0 do return ""
+	v, perr := json_parse_message(body)
+	if perr != .None do return ""
+	return v
+}
+
+// response_complete reports whether the buffered bytes hold a whole
+// response: headers plus the announced body length.
+response_complete :: proc(raw: []u8) -> bool {
+	head_end := find_double_crlf(raw)
+	if head_end < 0 do return false
+	res, err := parse_response(raw)
+	if err != .None do return false
+	// parse_response already rejects short Content-Length bodies.
+	if res.body == nil do return false
+	cl := header_value(res.headers, "content-length")
+	if cl != "" do return true
+	// No length: the real hospital server answers with
+	// Transfer-Encoding: chunked and Connection: keep-alive, so EOF never
+	// comes. A chunked body is complete at its terminating zero chunk.
+	if strings.contains(header_value(res.headers, "transfer-encoding"), "chunked") {
+		return chunked_complete(raw)
+	}
+	return false
+}
+
+// session_finish_conn closes the socket and routes the body.
+session_finish_conn :: proc(h: ^Session, complete: bool, err: Http_Error) {
+	c := &h.conn
+	net.close(c.socket)
+	c.active = false
+
+	is_index := c.series_uid == ""
+	if !complete {
+		if is_index {
+			h.index_done = true
+			h.index_failed = true
+			h.index_err = http_error_text(err)
+		} else {
+			append(&h.ready, Fetch_Result{series_uid = c.series_uid,
+				image_uid = c.image_uid, err = err})
+		}
+		session_reset_conn(c)
+		return
+	}
+
+	res, perr := parse_response(c.buf[:])
+	if perr != .None {
+		if is_index {
+			h.index_done = true
+			h.index_failed = true
+			h.index_err = http_error_text(perr)
+		} else {
+			append(&h.ready, Fetch_Result{series_uid = c.series_uid,
+				image_uid = c.image_uid, err = perr})
+		}
+		session_reset_conn(c)
+		return
+	}
+
+	if is_index {
+		h.index_done = true
+		if res.status != 200 {
+			h.index_failed = true
+			// A 401 body carries the server's own reason; prefer it over a
+			// bare status code so the dialog can say "token expired".
+			msg := index_message_from_body(res.body)
+			h.index_err = msg != "" ? msg : concat_paths("索引请求返回 HTTP ", itoa_int(res.status))
+			session_reset_conn(c)
+			return
+		}
+		idx, ierr := parse_index(res.body)
+		if ierr != .None {
+			h.index_failed = true
+			msg := index_error_text(ierr)
+			h.index_err = msg != "" ? msg : "索引读取失败"
+			session_reset_conn(c)
+			return
+		}
+		study := new(Study_Index)
+		study^ = idx
+		h.study = study
+		session_reset_conn(c)
+		return
+	}
+
+	// A frame body: hand the bytes over as-is.
+	if res.status == 200 {
+		append(&h.ready, Fetch_Result{
+			ok = true,
+			series_uid = c.series_uid,
+			image_uid = c.image_uid,
+			bytes = res.body,
+		})
+	} else {
+		if res.body != nil do delete(res.body)
+		append(&h.ready, Fetch_Result{
+			series_uid = c.series_uid,
+			image_uid = c.image_uid,
+			err = .Recv,
+		})
+	}
+	h.fetched += 1
+	session_reset_conn(c)
+}
+
+session_reset_conn :: proc(c: ^Conn) {
+	if c.request != "" do delete(c.request)
+	if c.buf != nil do delete(c.buf)
+	c^ = Conn{}
+}
+
+// session_start_frame opens the next instance request.
+session_start_frame :: proc(h: ^Session, job: Fetch_Job) {
+	host := h.endpoint.host
+	endpoint, ok := net.parse_endpoint(host)
+	if !ok do return
+	if endpoint.port == 0 do endpoint.port = 80
+
+	sock, cerr := net.dial_tcp(endpoint)
+	if cerr != nil {
+		append(&h.ready, Fetch_Result{series_uid = job.series_uid,
+			image_uid = job.image_uid, err = .Connect})
+		return
+	}
+	_ = net.set_blocking(sock, false)
+
+	h.conn = Conn{
+		socket = sock,
+		active = true,
+		request = build_request(h.endpoint, instance_path(h.endpoint, job.series_uid, job.image_uid)),
+		series_uid = job.series_uid,
+		image_uid = job.image_uid,
+	}
+}
+
+// session_request queues one frame. Returns false when it is already queued.
 session_request :: proc(h: ^Session, series_uid, image_uid: string,
 	priority: Fetch_Priority) -> bool {
 	if h == nil do return false
 	key := concat_paths(series_uid, "/", image_uid)
-	sync.lock(&h.lock)
-	already := h.requested[key]
-	if !already do h.requested[key] = true
-	sync.unlock(&h.lock)
-	if already do return false
-	return fetch_pool_submit(h.pool, h.endpoint, series_uid, image_uid, priority)
+	if h.requested[key] do return false
+	h.requested[key] = true
+
+	append(&h.queue, Fetch_Job{
+		endpoint = h.endpoint,
+		series_uid = series_uid,
+		image_uid = image_uid,
+		priority = priority,
+	})
+	insertion_sort_jobs(h.queue[:])
+	return true
 }
 
-// session_prefetch queues a whole series with the visible frame first and
-// its neighbours next, returning how many requests were newly queued.
 session_prefetch :: proc(h: ^Session, series_uid, visible_uid: string) -> int {
-	if h == nil do return 0
-	sync.lock(&h.lock)
-	study := h.study
-	sync.unlock(&h.lock)
-	if study == nil do return 0
-
-	series := find_series(study, series_uid)
+	if h == nil || h.study == nil do return 0
+	series := find_series(h.study, series_uid)
 	if series == nil do return 0
 
-	// Order: visible, then its neighbours, then the rest in series order.
 	n := 0
 	visible_at := -1
-	for img, i in series.images {
-		if img.uid == visible_uid do visible_at = i
-	}
+	for img, i in series.images do if img.uid == visible_uid do visible_at = i
 	if visible_at >= 0 {
 		if session_request(h, series_uid, series.images[visible_at].uid, .Visible) do n += 1
 		for d in ([]int{-1, 1}) {
@@ -165,24 +375,29 @@ session_prefetch :: proc(h: ^Session, series_uid, visible_uid: string) -> int {
 	return n
 }
 
+// session_wait spins the state machine until an event or the timeout.
+// Used by tests and the CLI; the UI calls `session_poll` instead.
+session_wait :: proc(h: ^Session, timeout_ms: int) -> Event {
+	if h == nil do return {}
+	start := time.tick_now()
+	budget := time.Duration(timeout_ms) * time.Millisecond
+	for {
+		if ev, ok := session_poll(h); ok do return ev
+		if time.tick_diff(start, time.tick_now()) >= budget do return {}
+		time.sleep(1 * time.Millisecond)
+	}
+}
+
 session_close :: proc(h: ^Session) {
-	if h == nil do return
-	sync.lock(&h.lock)
-	if h.closed {
-		sync.unlock(&h.lock)
-		return
-	}
+	if h == nil || h.closed do return
 	h.closed = true
-	h.stopping = true
-	sync.cond_broadcast(&h.cond)
-	sync.unlock(&h.lock)
-
-	fetch_pool_destroy(h.pool)
-
-	for ev in h.events {
-		if ev.bytes != nil do delete(ev.bytes)
+	if h.conn.active {
+		net.close(h.conn.socket)
+		session_reset_conn(&h.conn)
 	}
-	delete(h.events)
+	for r in h.ready do if r.bytes != nil do delete(r.bytes)
+	delete(h.ready)
+	delete(h.queue)
 	delete(h.requested)
 	if h.study != nil do free_study(h.study)
 	free(h)
@@ -190,39 +405,8 @@ session_close :: proc(h: ^Session) {
 
 // --- helpers ---------------------------------------------------------------
 
-session_push :: proc(h: ^Session, ev: Event) {
-	sync.lock(&h.lock)
-	if !h.closed do append(&h.events, ev)
-	sync.cond_broadcast(&h.cond)
-	sync.unlock(&h.lock)
-}
-
-// session_pump_pool moves finished fetches into the event queue. The app
-// calls this from the same place it drains the decode pool.
-session_pump_pool :: proc(h: ^Session) -> int {
-	if h == nil do return 0
-	n := 0
-	for {
-		res, got := fetch_pool_try(h.pool)
-		if !got do break
-		ev := Event{series_uid = res.series_uid, image_uid = res.image_uid}
-		if res.ok {
-			ev.kind = .Frame_Ready
-			ev.bytes = res.bytes
-		} else {
-			ev.kind = .Failed
-			ev.err = http_error_text(res.err)
-		}
-		session_push(h, ev)
-		n += 1
-	}
-	return n
-}
-
 find_series :: proc(study: ^Study_Index, uid: string) -> ^Remote_Series {
-	for &s in study.series {
-		if s.uid == uid do return &s
-	}
+	for &s in study.series do if s.uid == uid do return &s
 	return nil
 }
 
@@ -265,7 +449,7 @@ http_error_text :: proc(e: Http_Error) -> string {
 	return "网络错误"
 }
 
-itoa_int :: proc(n: int, allocator := context.temp_allocator) -> string {
+itoa_int :: proc(n: int) -> string {
 	buf: [16]u8
 	i := len(buf)
 	v := n
@@ -278,5 +462,27 @@ itoa_int :: proc(n: int, allocator := context.temp_allocator) -> string {
 		buf[i] = u8('0' + v % 10)
 		v /= 10
 	}
-	return strings.clone(string(buf[i:]), allocator)
+	return strings.clone(string(buf[i:]))
+}
+
+// chunked_complete looks for the terminating zero-length chunk in the
+// buffered body.
+chunked_complete :: proc(raw: []u8) -> bool {
+	head_end := find_double_crlf(raw)
+	if head_end < 0 do return false
+	body := raw[head_end + 4:]
+	i := 0
+	for i < len(body) {
+		line_end := find_crlf(body, i)
+		if line_end < 0 do return false
+		size_str := string(body[i:line_end])
+		if semi := strings.index_byte(size_str, ';'); semi >= 0 do size_str = size_str[:semi]
+		size, ok := strconv.parse_int(strings.trim_space(size_str), 16)
+		if !ok || size < 0 do return false
+		i = line_end + 2
+		if size == 0 do return true
+		i += size
+		if i + 1 < len(body) && body[i] == '\r' && body[i + 1] == '\n' do i += 2
+	}
+	return false
 }
