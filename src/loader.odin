@@ -80,7 +80,29 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 	if perr := d.document_open_file(&doc, file); perr != .None {
 		return nil, fmt.aprintf("open failed: %v", perr)
 	}
-	info, ierr := d.pixel_info(&doc)
+	return frame_from_document(&doc, file)
+}
+
+// load_frame_bytes is the same pipeline for data that never touched the
+// disk: the remote viewer receives a .dcm over HTTP and decodes it from
+// the buffer. `key` is the synthetic Frame_Key path the caller wants the
+// cache to file it under.
+load_frame_bytes :: proc(data: []u8, key: string) -> (frame: ^Cached_Frame, err: string) {
+	doc: d.Document
+	d.document_init(&doc)
+	defer d.document_destroy(&doc)
+
+	if perr := d.document_parse_buffer(&doc, data); perr != .None {
+		return nil, fmt.aprintf("parse failed: %v", perr)
+	}
+	return frame_from_document(&doc, key)
+}
+
+// frame_from_document is the shared tail: pixel info → decode → 1-bit
+// unpack → window → palette → spacing. Both entry points end here, which is
+// what makes a remote frame indistinguishable from a local one downstream.
+frame_from_document :: proc(doc: ^d.Document, key: string) -> (frame: ^Cached_Frame, err: string) {
+	info, ierr := d.pixel_info(doc)
 	if ierr != .None {
 		return nil, fmt.aprintf("pixel_info failed: %v", ierr)
 	}
@@ -90,7 +112,7 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 
 	sw_decode := init_stopwatch()
 	raw := make([]u8, info.frame_bytes)
-	written, derr := d.pixel_decode_frame(&doc, 0, raw)
+	written, derr := d.pixel_decode_frame(doc, 0, raw)
 	if derr != .None || written != info.frame_bytes {
 		delete(raw)
 		return nil, fmt.aprintf("decode failed: %v (%d/%d bytes)", derr, written, info.frame_bytes)
@@ -114,7 +136,7 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 		info.frame_bytes = len(unpacked)
 	}
 
-	opts := dataset_window(&doc, info)
+	opts := dataset_window(doc, info)
 	if !opts.valid_window {
 		c, w := lut_auto_window(info, raw)
 		opts.center, opts.width = c, w
@@ -122,7 +144,7 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 	}
 
 	f := new(Cached_Frame)
-	f.key = Frame_Key{file = strings.clone(file), frame = 0}
+	f.key = Frame_Key{file = strings.clone(key), frame = 0}
 	f.info = info
 	f.raw = raw
 	f.rescale = Rescale{slope = opts.slope, intercept = opts.intercept, valid = opts.slope != 0}
@@ -131,7 +153,7 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 	// Palette LUT slices point into the document's mmap, which
 	// document_destroy unmaps; copy them onto the heap.
 	if info.photometric == .Palette_Color {
-		pal := palette_lut_local(&doc)
+		pal := palette_lut_local(doc)
 		if pal.valid {
 			f.palette = d.Palette{
 				red   = make([]u8, len(pal.red)),
@@ -148,7 +170,7 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 		}
 	}
 
-	if sp, skind := frame_spacing(&doc); skind != .None {
+	if sp, skind := frame_spacing(doc); skind != .None {
 		f.pixel_spacing = sp
 		f.has_spacing = true
 		f.spacing_kind = skind
