@@ -7,7 +7,6 @@ package nautilus
 // remote package.
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import rl "../vendor/skald"
 
@@ -26,8 +25,15 @@ REMOTE_DIALOG_ID :: rl.Widget_ID(0x7B00)
 // callback only sees a frame-arena string.
 remote_link_buffer: string
 
+// `v` is a frame-arena string: the text input builds its result in the
+// frame allotment, which dies when this frame ends. `update` runs on the
+// next frame, so storing the slice left it dangling — the app state then
+// read freed memory (usually zeros), which is why the field's value never
+// advanced: the caret clamped back to 0 every frame, Backspace had nothing
+// to delete, and Load sent an empty link. Own the bytes here instead.
 remote_queue_link :: proc(v: string) {
-	remote_link_buffer = v
+	if remote_link_buffer != "" do delete(remote_link_buffer)
+	remote_link_buffer = strings.clone(v)
 }
 REMOTE_FIELD_ID :: rl.Widget_ID(0x7B01)
 
@@ -51,7 +57,7 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 	// raw constant pointed at a slot that never existed — the field showed
 	// a placeholder, never a caret, and keystrokes went nowhere.
 	field_id := REMOTE_FIELD_ID | rl.WIDGET_ID_EXPLICIT_BIT
-	if !rl.is_typing(ctx) && ctx.widgets.focused_id == 0 {
+	if s.remote.dialog.open && !rl.is_typing(ctx) && ctx.widgets.focused_id == 0 {
 		rl.widget_focus(ctx, field_id)
 	}
 

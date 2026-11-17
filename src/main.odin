@@ -15,6 +15,32 @@ import d "../vendor/dicom"
 view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	th := ctx.theme
 
+	// Publish focus state for `handle_key`, which runs outside the view and
+	// has no ctx to ask. One frame of lag: the field registers its widget
+	// kind while building, which happens after this assignment.
+	app_typing          = rl.is_typing(ctx)
+	app_dialog_open     = s.remote.dialog.open
+	app_dialog_has_link = s.remote.dialog.link != ""
+
+	// While the modal is up only the dialog may see input. Skald stamps the
+	// modal rect during RENDER, so widgets built earlier in this frame
+	// (the series list, the toolbar) still hit-test a press on the frame the
+	// dialog opens — clicking the field also selected a thumbnail behind it.
+	// Build every pane against a stripped snapshot instead.
+	real_input := ctx.input
+	modal_input := real_input^
+	if s.remote.dialog.open {
+		modal_input.mouse_pressed = {}
+		modal_input.mouse_pressed_raw = {}
+		modal_input.mouse_released = {}
+		modal_input.mouse_buttons = {}
+		modal_input.scroll = {}
+		modal_input.keys_pressed = {}
+		modal_input.keys_released = {}
+		modal_input.text = ""
+		ctx.input = &modal_input
+	}
+
 	// One-shot: a path from the command line loads on the first frame.
 	// Done here (not in update) because update cannot start a thread
 	// without a Command, and the frame that owns `start_path`.
@@ -152,10 +178,15 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	// The remote dialog is the root stack's last child: `dialog` renders as a
 	// modal overlay, and wrapping the whole layout in another column
 	// collapsed it (the outer column has no fill rule to inherit).
+	top := topbar(ctx, &toolbar_state)
+	mid := rl.flex(1, body)
+	bot := status_bar(ctx, s)
+	ctx.input = real_input
+
 	return rl.col(
-		topbar(ctx, &toolbar_state),
-		rl.flex(1, body),
-		status_bar(ctx, s),
+		top,
+		mid,
+		bot,
 		remote_dialog_view(ctx, &toolbar_state, on_link,
 			Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear}),
 		width = 0,
@@ -300,6 +331,16 @@ start_path: string
 // bare letters so they cannot collide with a modifier chord.
 handle_key :: proc(ev: rl.Key_Event) -> Msg {
 	if !ev.pressed do return Msg{kind = .Noop}
+	if app_dialog_open {
+		if kind, ok := dialog_shortcut(ev.key, app_dialog_has_link); ok {
+			return Msg{kind = kind}
+		}
+		return Msg{kind = .Noop}
+	}
+	// A focused text field owns the keyboard: bare letters, arrows, Space,
+	// Delete and Escape must edit the field instead of driving the viewer.
+	// `app_typing` is published by `view` because this handler has no ctx.
+	if !shortcuts_allowed(app_typing, ev.mods) do return Msg{kind = .Noop}
 	#partial switch ev.key {
 	case .O: if .Ctrl in ev.mods do return Msg{kind = .Open_Dialog}
 	case .I:
