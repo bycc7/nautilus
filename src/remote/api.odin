@@ -32,6 +32,9 @@ Conn :: struct {
 	// routed: "" for the index, "series/image" for a frame.
 	series_uid: string,
 	image_uid:  string,
+	// dedupe_released latches the release of `Session.requested`, so the
+	// entry is dropped exactly once per request.
+	dedupe_released: bool,
 }
 
 Session :: struct {
@@ -236,6 +239,16 @@ session_finish_conn :: proc(h: ^Session, complete: bool, err: Http_Error) {
 	c.active = false
 
 	is_index := c.series_uid == ""
+
+	// The dedupe entry belongs to the request, not to the session: keeping it
+	// after the request finished meant a frame could be fetched at most once
+	// ever. Paging back to a frame the cache had evicted then asked for it
+	// again, got `false` from `session_request`, and the pane stayed on the
+	// previous image while the sidebar cursor kept moving.
+	if !is_index && !c.dedupe_released {
+		c.dedupe_released = true
+		delete_key(&h.requested, concat_paths(c.series_uid, "/", c.image_uid))
+	}
 	if !complete {
 		if is_index {
 			h.index_done = true

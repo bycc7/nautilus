@@ -293,8 +293,10 @@ frame_to_rgba :: proc(f: ^Cached_Frame, opts: d.Render_Options, dst: []u8) -> bo
 	#partial switch info.photometric {
 	case .Monochrome1, .Monochrome2:
 		if info.samples == 1 && info.bytes_per_sample <= 2 {
-			lut := build_lut(info, opts)
-			return apply_lut(&lut, info, f.raw, dst)
+			lut := new(Lut64K)
+			defer free(lut)
+			build_lut(lut, info, opts)
+			return apply_lut(lut, info, f.raw, dst)
 		}
 	}
 

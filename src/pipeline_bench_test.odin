@@ -12,7 +12,9 @@ lut_perf_budget :: proc(t: ^testing.T) {
 	opts := d.Render_Options{center = 2000, width = 4000, valid_window = true, slope = 1, intercept = -1024, invert = false}
 
 	start := time.now()
-	lut := build_lut(info, opts)
+	lut := new(Lut64K)
+	defer free(lut)
+	build_lut(lut, info, opts)
 	build_ms := f64(time.duration_milliseconds(time.since(start)))
 
 	SIDE :: 3692 // 13.6 MP, a 2560x3328 CR frame
@@ -26,7 +28,7 @@ lut_perf_budget :: proc(t: ^testing.T) {
 	}
 
 	start = time.now()
-	ok := apply_lut_u16(&lut, src, dst)
+	ok := apply_lut_u16(lut, src, dst)
 	apply_ms := f64(time.duration_milliseconds(time.since(start)))
 
 	fmt.printfln("LUT build: %.3f ms | apply %d px: %.2f ms (%.0f MP/s)",

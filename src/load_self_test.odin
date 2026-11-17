@@ -118,6 +118,38 @@ load_self_test :: proc(link: string) -> int {
 	fmt.printfln("tags   %d 行 · Modality=%s · 诊断 %s",
 		len(s.inspector.rows), modality, s.inspector.diag.transfer_syntax)
 
+	// Playback: the sidebar cursor and the pane must move together. A pane
+	// that keeps its first frame while the cursor walks is the reported bug.
+	if s.remote.total < 2 {
+		fmt.println("cine   单帧检查，跳过播放")
+		fmt.println("LOAD SELF-TEST OK")
+		return 0
+	}
+	s, _ = update(s, Msg{kind = .Toggle_Cine})
+	shown := make(map[string]bool)
+	for step in 0 ..< min(s.remote.total, 6) {
+		s, _ = update(s, Msg{kind = .Cine_Tick})
+		want := s.tree.entries[s.flips[s.active_vp].frames[s.flips[s.active_vp].cursor]].path
+		deadline = time.tick_now()
+		for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 5000 {
+			s, _ = update(s, Msg{kind = .Remote_Poll})
+			if f := s.vframes[s.active_vp]; f != nil && f.key.file == want {
+				shown[want] = true
+				break
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+		if !shown[want] {
+			fmt.eprintfln("FAIL  播放第 %d 步窗格没有跟上游标（%s）", step, want)
+			return 1
+		}
+	}
+	if len(shown) < 3 {
+		fmt.eprintfln("FAIL  播放只显示了 %d 个不同帧", len(shown))
+		return 1
+	}
+	fmt.printfln("cine   %d 步 · %d 个不同帧", min(s.remote.total, 6), len(shown))
+
 	fmt.println("LOAD SELF-TEST OK")
 	return 0
 }

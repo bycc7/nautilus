@@ -43,8 +43,10 @@ lut_matches_render_gray8 :: proc(t: ^testing.T) {
 			testing.fail_now(t, "render_gray8 refused opts")
 		}
 
-		lut := build_lut(info, opts)
-		if !apply_lut_u16(&lut, raw, rgba) {
+		lut := new(Lut64K)
+		defer free(lut)
+		build_lut(lut, info, opts)
+		if !apply_lut_u16(lut, raw, rgba) {
 			testing.fail_now(t, "apply_lut_u16 refused")
 		}
 		for p in 0 ..< 16 {
@@ -79,10 +81,12 @@ lut_auto_window_from_frame_stats :: proc(t: ^testing.T) {
 	defer delete(want)
 	testing.expect(t, d.render_gray8(info, raw, want, auto))
 
-	lut := build_lut(info, auto)
+	lut := new(Lut64K)
+	defer free(lut)
+	build_lut(lut, info, auto)
 	rgba := make([]u8, 16 * 4)
 	defer delete(rgba)
-	testing.expect(t, apply_lut_u8(&lut, raw, rgba))
+	testing.expect(t, apply_lut_u8(lut, raw, rgba))
 	for p in 0 ..< 16 {
 		testing.expectf(t, rgba[p * 4] == want[p], "auto px %d: %v != %v", p, rgba[p * 4], want[p])
 	}

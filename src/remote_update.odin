@@ -182,9 +182,13 @@ remote_pump :: proc(s: ^App_State) {
 				free_uncached_frame(frame)
 				continue
 			}
-			// Show the first arrival so the viewport is never blank while
-			// the rest stream in.
-			if s.vframes[s.active_vp] == nil {
+			// Show the arrival that the pane is waiting for: the first one
+			// (so the viewport is never blank while the rest stream in) and
+			// every later one the cursor has paged onto. Installing only the
+			// first arrival left the pane frozen on frame 1 while the sidebar
+			// cursor walked the series.
+			if s.vframes[s.active_vp] == nil ||
+			   remote_pane_wants(s, ev.series_uid, ev.image_uid) {
 				install_cached(s, stored, s.active_vp)
 			}
 		case .Failed:

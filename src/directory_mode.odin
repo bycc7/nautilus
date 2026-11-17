@@ -237,6 +237,13 @@ show_entry_in :: proc(s: ^App_State, entry: u32, vp: int) {
 	key := Frame_Key{file = path, frame = 0}
 	if cached := frame_cache_get(&s.cache, key); cached != nil {
 		install_cached(s, cached, vp)
+	} else if remote_is_remote_key(path) {
+		// A remote frame has no bytes on disk: the disk pool would try to open
+		// `remote://…` and fail, leaving the pane on whatever it already
+		// showed. Ask the transport for the instance instead; it lands through
+		// `remote_pump`, which installs it when it is the active pane's frame.
+		remote_request_for(s, entry)
+		set_status(s, fmt.aprintf("%s  (取图中)", short_name(path)))
 	} else if s.pool_ready {
 		_ = decode_pool_submit(pool_ref(), {key = key, priority = .Current, generation = seq, viewport = vp})
 		set_status(s, fmt.aprintf("%s  (seq %d)", short_name(path), seq))
@@ -252,11 +259,16 @@ show_entry_in :: proc(s: ^App_State, entry: u32, vp: int) {
 			pe := pre[i]
 			if pe >= u32(len(s.tree.entries)) do continue
 			pk := Frame_Key{file = s.tree.entries[pe].path, frame = 0}
-			if frame_cache_peek(&s.cache, pk) == nil {
-				// Prefetch carries generation 0 so a drain never mistakes
-				// it for the frame a viewport asked for.
-				_ = decode_pool_submit(pool_ref(), {key = pk, priority = .Prefetch, generation = 0, viewport = vp})
+			if frame_cache_peek(&s.cache, pk) != nil do continue
+			// A remote neighbour is fetched from the transport, not the disk
+			// pool: its key has no file behind it.
+			if remote_is_remote_key(pk.file) {
+				remote_request_for(s, pe)
+				continue
 			}
+			// Prefetch carries generation 0 so a drain never mistakes
+			// it for the frame a viewport asked for.
+			_ = decode_pool_submit(pool_ref(), {key = pk, priority = .Prefetch, generation = 0, viewport = vp})
 		}
 	}
 }

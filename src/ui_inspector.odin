@@ -272,9 +272,11 @@ inspect_diagnostic :: proc(path: string, source: []u8,
 		w.center, w.width, w.valid_window = c, width, true
 	}
 	lut_sw := init_stopwatch()
-	lut := build_lut(info, w)
+	lut := new(Lut64K)
+	defer free(lut)
+	build_lut(lut, info, w)
 	rgba := make([]u8, info.rows * info.cols * 4, context.temp_allocator)
-	_ = apply_lut(&lut, info, raw, rgba)
+	_ = apply_lut(lut, info, raw, rgba)
 	diag.lut_ms = elapsed_ms(&lut_sw)
 	return
 }
@@ -349,7 +351,7 @@ inspector_load_for_frame :: proc(s: ^App_State, path: string, source: []u8) {
 	defer d.document_destroy(&doc)
 
 	if source != nil {
-		if err := d.document_parse_buffer(&doc, source); err != .None do return
+			if err := d.document_parse_buffer(&doc, source); err != .None do return
 	} else {
 		if err := d.document_open_file(&doc, path); err != .None do return
 	}

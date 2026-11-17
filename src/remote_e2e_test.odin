@@ -433,3 +433,146 @@ local_file_still_reads_tags_from_disk :: proc(t: ^testing.T) {
 		"a local frame must still list its tags from disk")
 	testing.expectf(t, s.inspector.has_diag, "a local frame must keep its diagnostics")
 }
+
+@(test)
+remote_cine_advances_the_pane :: proc(t: ^testing.T) {
+	// Playing a remote study: the sidebar cursor walked through the series
+	// while the pane kept showing the first frame.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(4), dicom, 49341)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(16)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+	remote_e2e_drive(t, &s, 600)
+
+	testing.expectf(t, s.remote.fetched == 4, "all frames must arrive, got %d", s.remote.fetched)
+	testing.expectf(t, len(s.flips[s.active_vp].frames) == 4, "pane must bind 4 frames")
+
+	first := s.vframes[s.active_vp]
+	testing.expectf(t, first != nil, "the pane must show a frame")
+	if first == nil do return
+
+	// Start playback, then tick: the cursor moves and the pane must follow.
+	sync.lock(&update_calling_tests)
+	ns_on, _ := update(s, Msg{kind = .Toggle_Cine})
+	sync.unlock(&update_calling_tests)
+	s = ns_on
+	testing.expectf(t, s.cine.playing, "playback must be running")
+
+	seen: [4]string
+	for i in 0 ..< 4 {
+		sync.lock(&update_calling_tests)
+		ns2, _ := update(s, Msg{kind = .Cine_Tick})
+		sync.unlock(&update_calling_tests)
+		s = ns2
+		if f := s.vframes[s.active_vp]; f != nil do seen[i] = f.key.file
+	}
+
+	uniq := 0
+	for i in 0 ..< 4 {
+		is_new := true
+		for j in 0 ..< i {
+			if seen[i] == seen[j] do is_new = false
+		}
+		if is_new && seen[i] != "" do uniq += 1
+	}
+	testing.expectf(t, uniq >= 3,
+		"the pane must follow the cursor across frames, saw %d distinct", uniq)
+	testing.expectf(t, seen[0] != first.key.file,
+		"the first tick must change the displayed frame")
+}
+
+@(test)
+remote_paging_decodes_frames_that_left_the_cache :: proc(t: ^testing.T) {
+	// A study bigger than the cache: paging to a frame that was evicted must
+	// fetch it again. The pane used to keep its previous image while the
+	// sidebar cursor walked on, because the fallback decode asked the DISK
+	// pool to open a `remote://` key and the transport refused the repeat
+	// request as "already queued".
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(6), dicom, 49401)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(2) // two frames of room for six
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+	remote_e2e_drive(t, &s, 800)
+
+	testing.expectf(t, s.remote.fetched == 6, "all frames must arrive, got %d", s.remote.fetched)
+	testing.expectf(t, frame_cache_len(&s.cache) <= 2, "the cache must honour its cap")
+
+	// Playback must be running: `.Cine_Tick` is a no-op otherwise.
+	sync.lock(&update_calling_tests)
+	ns_on, _ := update(s, Msg{kind = .Toggle_Cine})
+	sync.unlock(&update_calling_tests)
+	s = ns_on
+	testing.expectf(t, s.cine.playing, "playback must be running")
+
+	// Walk one lap. Each step waits for the pane to catch up — a fetch is
+	// asynchronous, so the image lands a frame or two later.
+	for step in 0 ..< 6 {
+		// Playback wraps: after the last frame the cursor returns to 0.
+		want := (step + 1) % 6
+
+		sync.lock(&update_calling_tests)
+		ns2, _ := update(s, Msg{kind = .Cine_Tick})
+		sync.unlock(&update_calling_tests)
+		s = ns2
+		testing.expectf(t, s.flips[s.active_vp].cursor == want,
+			"step %d: the cursor must advance to %d, got %d",
+			step, want, s.flips[s.active_vp].cursor)
+
+		// Poll the way the run loop does until the frame is on screen.
+		// The expected key is whatever entry the cursor now points at.
+		cursor := s.flips[s.active_vp].cursor
+		entry := s.flips[s.active_vp].frames[cursor]
+		want_key := s.tree.entries[entry].path
+
+		shown := false
+		deadline := time.tick_now()
+		for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 5000 {
+			sync.lock(&update_calling_tests)
+			ns3, _ := update(s, Msg{kind = .Remote_Poll})
+			sync.unlock(&update_calling_tests)
+			s = ns3
+			if f := s.vframes[s.active_vp]; f != nil && f.key.file == want_key {
+				shown = true
+				break
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+		testing.expectf(t, shown,
+			"step %d: the pane must show %s, it still shows %s", step, want_key,
+			s.vframes[s.active_vp] != nil ? s.vframes[s.active_vp].key.file : "<nil>")
+		if !shown do return
+	}
+}
+
+@(test)
+disk_pool_cannot_open_a_synthetic_key :: proc(t: ^testing.T) {
+	// The mechanism: the decode pool calls `load_frame_cpu(key.file)`, which
+	// opens the path on disk. A remote entry's key is `remote://…`, so the
+	// decode always fails and the pane can only ever show what the cache
+	// still holds.
+	frame, err := load_frame_cpu("remote://STUDY/S1/I1")
+	testing.expectf(t, frame == nil,
+		"the disk loader must not resolve a synthetic key")
+	testing.expectf(t, err != "", "the failure must be reported, got %q", err)
+	if frame != nil do free_uncached_frame(frame)
+}

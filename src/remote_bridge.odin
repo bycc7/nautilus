@@ -99,3 +99,43 @@ remote_frame_from_bytes :: proc(data: []u8, study, series, image: string) -> (^C
 	key := remote_key(study, series, image, context.temp_allocator)
 	return load_frame_bytes(data, key)
 }
+
+// remote_is_remote_key reports whether `path` is a synthetic remote cache key
+// rather than a file on disk. Everything that would otherwise re-open the
+// frame must branch on this: a `remote://` key has no bytes behind it, so a
+// disk decode fails and the pane silently keeps its previous frame.
+REMOTE_KEY_PREFIX :: "remote://"
+
+remote_is_remote_key :: proc(path: string) -> bool {
+	return strings.has_prefix(path, REMOTE_KEY_PREFIX)
+}
+
+// remote_pane_wants reports whether the active pane's cursor is on the given
+// instance. The pump uses it to decide whether an arriving frame is the one
+// to show: installing only the first arrival ever left the pane stuck on
+// frame 1 while the sidebar cursor walked the series.
+remote_pane_wants :: proc(s: ^App_State, series_uid, image_uid: string) -> bool {
+	if !s.has_tree do return false
+	e, ok := flip_current(&s.flips[s.active_vp])
+	if !ok || e >= u32(len(s.tree.entries)) do return false
+	entry := s.tree.entries[e]
+	if entry.sop_uid != image_uid do return false
+	if entry.study >= u32(len(s.tree.studies)) do return false
+	st := &s.tree.studies[entry.study]
+	if entry.series >= u32(len(st.series)) do return false
+	return st.series[entry.series].uid == series_uid
+}
+
+// remote_request_for asks the transport for one frame. It is the remote
+// counterpart of a disk decode: paging to a frame the cache no longer holds
+// must fetch it again instead of trying to open the synthetic key.
+remote_request_for :: proc(s: ^App_State, entry: u32) {
+	if s.remote.session == nil do return
+	if !s.has_tree || entry >= u32(len(s.tree.entries)) do return
+	e := s.tree.entries[entry]
+	if e.study >= u32(len(s.tree.studies)) do return
+	st := &s.tree.studies[e.study]
+	if e.series >= u32(len(st.series)) do return
+	ser := &st.series[e.series]
+	remote.session_request(s.remote.session, ser.uid, e.sop_uid, .Visible)
+}

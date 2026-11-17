@@ -41,8 +41,11 @@ lut_normalize :: proc(raw: i64, info: d.Pixel_Info) -> f64 {
 // must be true (use lut_auto_window first when the dataset has no VOI).
 // The u32 packs little-endian R|G<<8|B<<16|A<<24 so a plain u32 store
 // writes RGBA8 bytes in order.
-build_lut :: proc(info: d.Pixel_Info, opts: d.Render_Options) -> Lut64K {
-	lut: Lut64K
+// build_lut fills `lut` in place. It writes through a pointer on purpose: a
+// 64K-entry table is 256 KB, and returning one BY VALUE put two copies on the
+// stack — enough to overflow it on a thread with a small stack (the CLI
+// self-test died with 0xC00000FD while the inspector built its diagnostics).
+build_lut :: proc(lut: ^Lut64K, info: d.Pixel_Info, opts: d.Render_Options) {
 	slope := 1.0
 	if opts.slope != 0 do slope = opts.slope
 	for stored in 0 ..< 65536 {
@@ -51,7 +54,6 @@ build_lut :: proc(info: d.Pixel_Info, opts: d.Render_Options) -> Lut64K {
 		if opts.invert do y = 255 - y
 		lut[stored] = 0xFF << 24 | u32(y) << 16 | u32(y) << 8 | u32(y)
 	}
-	return lut
 }
 
 // lut_auto_window computes the min/max stretch window over the frame's
