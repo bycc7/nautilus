@@ -243,6 +243,11 @@ main :: proc() {
 		os.exit(self_test(args[2:]))
 	}
 
+	// --remote-self-test <link>: index → fetch → decode, no window.
+	if len(args) >= 3 && args[1] == "--remote-self-test" {
+		os.exit(remote_self_test(args[2]))
+	}
+
 	// --dump-tags <file>: print the tag table exactly as the inspector
 	// shows it, so display bugs can be diffed against dcmvalues.
 	if len(args) >= 3 && args[1] == "--dump-tags" {

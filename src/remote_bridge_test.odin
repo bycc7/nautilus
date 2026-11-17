@@ -1,5 +1,6 @@
 package nautilus
 
+import "core:sync"
 import "core:testing"
 import rl "../vendor/skald"
 import remote "remote"
@@ -90,6 +91,8 @@ ctrl_t_opens_the_remote_dialog :: proc(t: ^testing.T) {
 
 @(test)
 remote_open_and_close_toggle_the_dialog :: proc(t: ^testing.T) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
 	s: App_State
 	ns, _ := update(s, Msg{kind = .Remote_Open})
 	testing.expect(t, ns.remote.dialog.open)
@@ -100,6 +103,8 @@ remote_open_and_close_toggle_the_dialog :: proc(t: ^testing.T) {
 
 @(test)
 remote_load_rejects_an_empty_or_bad_link :: proc(t: ^testing.T) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
 	s: App_State
 	s.remote.dialog.open = true
 	ns, _ := update(s, Msg{kind = .Remote_Load})
@@ -116,6 +121,8 @@ remote_load_rejects_an_empty_or_bad_link :: proc(t: ^testing.T) {
 
 @(test)
 remote_clear_empties_the_field_and_error :: proc(t: ^testing.T) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
 	s: App_State
 	s.remote.dialog.link = "http://x"
 	s.remote.dialog.err = "boom"

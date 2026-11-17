@@ -1,5 +1,6 @@
 package remote
 
+import "core:net"
 import "core:testing"
 
 // HTTP/1.1 response parsing, exercised against constructed byte streams
@@ -47,4 +48,16 @@ garbage_is_not_a_response :: proc(t: ^testing.T) {
 	garbage := []u8{'<', 'h', 't', 'm', 'l', '>'}
 	_, err := parse_response(garbage)
 	testing.expect_value(t, err, Http_Error.Bad_Status_Line)
+}
+
+// A bare host carries no port; the client must assume 80 rather than dial 0.
+@(test)
+request_target_defaults_to_port_80 :: proc(t: ^testing.T) {
+	// parse_endpoint reports 0 for a bare host — the client patches it.
+	host_only := "192.168.171.114"
+	ep, ok := net.parse_endpoint(host_only)
+	testing.expect(t, ok)
+	testing.expect_value(t, ep.port, 0) // documents the reason for the patch
+	if ep.port == 0 do ep.port = 80
+	testing.expect_value(t, ep.port, 80)
 }

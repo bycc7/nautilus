@@ -165,6 +165,9 @@ http_get :: proc(host, path: string, headers: []Header,
 	timeout := 10 * time.Second, allocator := context.allocator) -> (res: Http_Response, err: Http_Error) {
 	endpoint, ok := net.parse_endpoint(host)
 	if !ok do return {}, .Bad_Url
+	// A bare host ("192.168.171.114") parses with port 0, which dials
+	// nowhere. The hospital links never carry a port, so default to 80.
+	if endpoint.port == 0 do endpoint.port = 80
 
 	sock, cerr := net.dial_tcp_from_endpoint(endpoint)
 	if cerr != nil do return {}, .Connect
