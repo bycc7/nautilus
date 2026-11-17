@@ -529,6 +529,7 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	case .Remote_Open:
 		ns.remote.dialog.open = true
 		ns.remote.dialog.err = ""
+		remote_link_live_reset()
 
 	case .Remote_Close:
 		ns.remote.dialog.open = false
@@ -541,6 +542,7 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	case .Remote_Clear:
 		ns.remote.dialog.link = ""
 		ns.remote.dialog.err = ""
+		remote_link_live_reset()
 
 	case .Remote_Load:
 		remote_begin_load(&ns)

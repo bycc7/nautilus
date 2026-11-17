@@ -1,5 +1,6 @@
 package nautilus
 
+import "core:mem"
 import "core:testing"
 import rl "../vendor/skald"
 
@@ -36,4 +37,61 @@ dialog_answers_escape_and_enter :: proc(t: ^testing.T) {
 		_, ok = dialog_shortcut(k, true)
 		testing.expect(t, !ok)
 	}
+}
+
+@(test)
+link_field_edits_where_the_caret_is :: proc(t: ^testing.T) {
+	arena: mem.Arena
+	mem.arena_init(&arena, make([]byte, 4096))
+	alloc := mem.arena_allocator(&arena)
+
+	// Typing appends at the caret and leaves it at the end. The widget this
+	// replaced reset the caret to 0 every frame, so the next character landed
+	// in front of the previous one.
+	e := Link_Edit{text = "", caret = 0, focused = true}
+	link_key_edit(&e, rl.Input{text = "abc"}, alloc)
+	testing.expect_value(t, e.text, "abc")
+	testing.expect_value(t, e.caret, 3)
+
+	// Left, then Backspace: deletes the character before the caret. This is
+	// the exact report — arrows moved but snapped back, Backspace did nothing.
+	link_key_edit(&e, rl.Input{keys_pressed = {.Left}}, alloc)
+	testing.expect_value(t, e.caret, 2)
+	link_key_edit(&e, rl.Input{keys_pressed = {.Backspace}}, alloc)
+	testing.expect_value(t, e.text, "ac")
+	// The caret stays where the deleted character was: between 'a' and 'c'.
+	testing.expect_value(t, e.caret, 1)
+
+	// Backspace at the start is a no-op rather than an error.
+	link_key_edit(&e, rl.Input{keys_pressed = {.Home}}, alloc)
+	link_key_edit(&e, rl.Input{keys_pressed = {.Backspace}}, alloc)
+	testing.expect_value(t, e.text, "ac")
+	testing.expect_value(t, e.caret, 0)
+
+	// Delete removes forward.
+	link_key_edit(&e, rl.Input{keys_pressed = {.Delete}}, alloc)
+	testing.expect_value(t, e.text, "c")
+
+	mem.arena_free_all(&arena)
+}
+
+@(test)
+link_field_moves_by_rune_not_byte :: proc(t: ^testing.T) {
+	arena: mem.Arena
+	mem.arena_init(&arena, make([]byte, 4096))
+	alloc := mem.arena_allocator(&arena)
+
+	e := Link_Edit{text = "中文", caret = len("中文"), focused = true}
+	link_key_edit(&e, rl.Input{keys_pressed = {.Left}}, alloc)
+	testing.expect_value(t, e.caret, len("中"))
+	link_key_edit(&e, rl.Input{keys_pressed = {.Backspace}}, alloc)
+	testing.expect_value(t, e.text, "文")
+	testing.expect_value(t, e.caret, 0)
+
+	// A held Ctrl must not insert the letter as text (Ctrl+V is paste).
+	e2 := Link_Edit{focused = true}
+	link_key_edit(&e2, rl.Input{text = "v", modifiers = {.Ctrl}}, alloc)
+	testing.expect_value(t, e2.text, "")
+
+	mem.arena_free_all(&arena)
 }

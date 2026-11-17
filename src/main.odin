@@ -20,7 +20,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	// kind while building, which happens after this assignment.
 	app_typing          = rl.is_typing(ctx)
 	app_dialog_open     = s.remote.dialog.open
-	app_dialog_has_link = s.remote.dialog.link != ""
+	app_dialog_has_link = (remote_link_live if remote_link_live_valid else s.remote.dialog.link) != ""
 
 	// While the modal is up only the dialog may see input. Skald stamps the
 	// modal rect during RENDER, so widgets built earlier in this frame
@@ -171,6 +171,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	toolbar_state := s // params are not addressable; topbar wants a pointer
 
 	on_link :: proc(v: string) -> Msg {
+		remote_link_live_set(v)
 		remote_queue_link(v)
 		return Msg{kind = .Remote_Link}
 	}
