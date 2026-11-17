@@ -25,6 +25,9 @@ Tag_Row :: struct {
 	is_sequence: bool,
 	parent:      int,
 	depth:       int,
+	// vr_kind is the resolved VR, kept alongside the display string so the
+	// painter can tone the column without re-parsing "US"/"LO".
+	vr_kind: d.VR,
 }
 
 // max_tag_value_chars keeps long binary values from being copied into
@@ -55,10 +58,11 @@ extract_tag_rows :: proc(doc: ^d.Document, allocator := context.allocator) -> []
 		parent := len(rows)
 		append(&rows, Tag_Row{
 			tag = d.tag_to_u32(e.tag),
-			keyword = strings.clone(kw, allocator),
-			vr = fmt.aprintf("%v", e.vr, allocator = allocator),
+			keyword = strings.clone(tag_keyword_or_private(d.tag_to_u32(e.tag)), allocator),
+			vr = fmt.aprintf("%v", d.resolve_vr(doc, e), allocator = allocator),
 			length = e.length,
 			value = strings.clone(value, allocator),
+			vr_kind = d.resolve_vr(doc, e),
 			is_sequence = is_seq,
 			parent = -1,
 			depth = 0,
@@ -70,10 +74,11 @@ extract_tag_rows :: proc(doc: ^d.Document, allocator := context.allocator) -> []
 				for ce in d.document_elements(doc, it.span) {
 					append(&rows, Tag_Row{
 						tag = d.tag_to_u32(ce.tag),
-						keyword = strings.clone(tag_keyword(ce.tag), allocator),
-						vr = fmt.aprintf("%v", ce.vr, allocator = allocator),
+						keyword = strings.clone(tag_keyword_or_private(d.tag_to_u32(ce.tag)), allocator),
+						vr = fmt.aprintf("%v", d.resolve_vr(doc, ce), allocator = allocator),
 						length = ce.length,
 						value = strings.clone(format_element_value(doc, ce), allocator),
+						vr_kind = d.resolve_vr(doc, ce),
 						is_sequence = .Sequence in ce.flags,
 						parent = parent,
 						depth = 1,
@@ -403,9 +408,11 @@ INSPECTOR_INSET_X :: 4
 // Proportional column weights: the panel is user-resizable, so fixed
 // pixel widths pushed VALUE out of a narrow panel. flex() distributes
 // the row's width by weight at any panel size.
-TAG_COL_W :: 0.26
-VR_COL_W :: 0.09
-KEYWORD_COL_W :: 0.34
+// Weights tuned against the real table: "0008,0005" needs ~62 px at the
+// default 300 px panel, so TAG gets a floor; VR is always two letters.
+TAG_COL_W :: 0.30
+VR_COL_W :: 0.10
+KEYWORD_COL_W :: 0.42
 VALUE_COL_W :: 1.0
 TAG_CELL_GAP :: 8
 
@@ -473,6 +480,7 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 		selected = s.inspector.selected_row,
 		panel_w = s.inspector_w,
 		visible = visible_filtered(s.inspector.rows, s.inspector.filtered, s.inspector.expanded[:]),
+		expanded = s.inspector.expanded[:],
 	}
 
 	tabs := inspector_tabs(ctx, s.inspector.active_tab, len(snap.filtered))
@@ -527,16 +535,22 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 		// the panel gets.
 		scrollbar_will_show := f32(len(snap.visible)) * scl(24) > scl(300)
 		cols := tag_column_widths(snap.panel_w, scrollbar_will_show)
+		// Header cells are built EXACTLY like row cells: a bare column with a
+		// fixed width. Wrapping them in flex(1, ...) let the flex parent
+		// re-split the width, so KEYWORD and VALUE drifted right of the data
+		// they label.
+		// Header labels are short; they must read whole. Width comes from the
+		// same solution as the rows so the columns still line up.
+		hcell :: proc(t: ^rl.Theme, label: string, w: f32) -> rl.View {
+			return rl.col(rl.text(label, t.color.fg_muted, t.font.size_xs),
+				width = w, height = 0)
+		}
 		header := rl.row(
 			rl.spacer(scl(INSPECTOR_INSET_X)),
-			rl.flex(1, rl.col(rl.text("TAG", th.color.fg_muted, th.font.size_xs),
-				width = cols.tag, height = 0)),
-			rl.flex(1, rl.col(rl.text("VR", th.color.fg_muted, th.font.size_xs),
-				width = cols.vr, height = 0)),
-			rl.flex(1, rl.col(rl.text("KEYWORD", th.color.fg_muted, th.font.size_xs),
-				width = cols.keyword, height = 0)),
-			rl.flex(1, rl.col(rl.text("VALUE", th.color.fg_muted, th.font.size_xs),
-				width = cols.value, height = 0)),
+			hcell(th, "TAG", cols.tag),
+			hcell(th, "VR", cols.vr),
+			hcell(th, "KEYWORD", cols.keyword),
+			hcell(th, "VALUE", cols.value),
 			width = 0,
 			height = scl(22),
 			spacing = scl(TAG_CELL_GAP),
@@ -832,6 +846,9 @@ Inspector_Snapshot :: struct {
 	// visible is the flattened list the virtual list renders: filtered rows
 	// with the children of expanded sequences inlined.
 	visible: []Tag_Vis_Row,
+	// expanded mirrors Inspector_State.expanded so the painter can pick the
+	// chevron direction.
+	expanded: []bool,
 }
 
 @(private)
@@ -859,10 +876,18 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 
 	// Fixed-width cells with ellipsis: keyword and value can no longer
 	// push each other out of the pane or collide with the scrollbar.
+	// A cell must hand its assigned width DOWN to the text: `Ellipsis` is
+	// resolved against the width the text is laid out at, and a .Start /
+	// .Center parent gives the child its intrinsic width instead — which is
+	// why long values spilled into the neighbouring column.
+	// max_width is a WRAP width, not a clip width: passing the column width
+	// there made long strings wrap one glyph per line. Elision is resolved
+	// against the width the parent ASSIGNS, so the column must be .Stretch
+	// and max_width must stay 0.
 	cell :: proc(t: ^rl.Theme, label: string, color: rl.Color, w: f32) -> rl.View {
 		return rl.col(
 			rl.text(label, color, t.font.size_xs, 0, 0, .Ellipsis),
-			width = w, height = 0, cross_align = .Stretch,
+			width = w, height = scl(24), cross_align = .Stretch,
 		)
 	}
 	// Same column solution as the header, with the gutter the scroll view
@@ -870,17 +895,43 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 	// only, so the other columns stay aligned down the whole table.
 	cols := tag_column_widths(st.panel_w, true)
 	indent := scl(14) * f32(r.depth)
+
+	// The VR column carries meaning through colour: numeric, text, binary,
+	// sequence. Reading the letters is then optional.
+	vr_color := th.color.fg_muted
+	switch vr_tone(r.vr_kind) {
+	case .Numeric:  vr_color = th.color.warning
+	case .Text:     vr_color = th.color.fg
+	case .Binary:   vr_color = th.color.border
+	case .Sequence: vr_color = th.color.primary
+	}
+
+	// A sequence row gets a chevron; children get a guide line so the tree
+	// shape is legible without relying on indentation alone.
+	lead := rl.spacer(scl(0))
+	if row_shows_disclosure(r) {
+		mark := (idx < len(st.expanded) && st.expanded[idx]) ? "▾" : "▸"
+		lead = rl.text(mark, th.color.primary, th.font.size_xs)
+	} else if r.depth > 0 {
+		lead = rl.text("└", th.color.border, th.font.size_xs)
+	}
+
+	// Empty cells show a dim dash rather than nothing.
+	value_text := display_value(r.value)
+	value_color := th.color.fg
+	if value_text == "—" do value_color = th.color.border
+
 	row := rl.row(
 		rl.spacer(scl(INSPECTOR_INSET_X)),
 		rl.col(
-			rl.row(rl.spacer(indent),
+			rl.row(rl.spacer(indent), lead, rl.spacer(scl(4)),
 				cell(th, fmt.tprintf("%04X,%04X", u16(r.tag >> 16),
 					u16(r.tag & 0xFFFF)), th.color.primary, 0),
 				width = 0, height = 0, cross_align = .Center),
 			width = cols.tag, height = 0),
-		rl.col(cell(th, r.vr, th.color.warning, 0), width = cols.vr, height = 0),
+		rl.col(cell(th, r.vr, vr_color, 0), width = cols.vr, height = 0),
 		rl.col(cell(th, r.keyword, th.color.fg_muted, 0), width = cols.keyword, height = 0),
-		rl.col(cell(th, r.value, th.color.fg, 0), width = cols.value, height = 0),
+		rl.col(cell(th, value_text, value_color, 0), width = cols.value, height = 0),
 		width = 0,
 		height = scl(24),
 		spacing = scl(TAG_CELL_GAP),

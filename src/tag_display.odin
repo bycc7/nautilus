@@ -8,6 +8,7 @@ package nautilus
 // (0028,0010) Rows or (0028,0100) BitsAllocated.
 
 import "core:fmt"
+import "core:unicode/utf8"
 import d "../vendor/dicom"
 
 // Numeric_Kind classifies a VR for display. Textual VRs stay on the text
@@ -90,12 +91,17 @@ format_element_value :: proc(doc: ^d.Document, e: d.Element,
 	if .Encapsulated in e.flags {
 		return fmt.aprintf("<%d bytes, encapsulated>", e.length, allocator = allocator)
 	}
+	vr := d.resolve_vr(doc, e)
 	if s := format_numeric_values(doc, e, allocator = allocator); s != "" {
 		return truncate_utf8(s, max_chars, allocator)
 	}
 	raw := d.document_value(doc, e)
-	if text := text_utf8(doc, e); text != "" {
-		return truncate_utf8(text, max_chars, allocator)
+	// Binary VRs never take the text path: `text_utf8` would salvage random
+	// bytes into valid UTF-8 and print mojibake where a byte count belongs.
+	if !vr_is_binary(vr) {
+		if text := text_utf8(doc, e); text != "" && looks_like_text(text) {
+			return truncate_utf8(text, max_chars, allocator)
+		}
 	}
 	if len(raw) == 0 do return ""
 	return fmt.aprintf("<%d bytes>", len(raw), allocator = allocator)
@@ -138,12 +144,25 @@ tag_column_widths :: proc(width: f32, scrollbar: bool) -> Tag_Columns {
 	if scrollbar do usable -= TAG_SCROLLBAR_GUTTER
 	if usable < 0 do usable = 0
 	total := f32(TAG_COL_W + VR_COL_W + KEYWORD_COL_W + VALUE_COL_W)
-	return Tag_Columns{
-		tag = usable * f32(TAG_COL_W) / total,
-		vr = usable * f32(VR_COL_W) / total,
-		keyword = usable * f32(KEYWORD_COL_W) / total,
-		value = usable * f32(VALUE_COL_W) / total,
+	tag := usable * f32(TAG_COL_W) / total
+	vr := usable * f32(VR_COL_W) / total
+	keyword := usable * f32(KEYWORD_COL_W) / total
+	value := usable * f32(VALUE_COL_W) / total
+
+	// Floors keep the tag string and the two-letter VR legible in a narrow
+	// panel; the excess comes out of VALUE, which ellipsises gracefully.
+	tag_min := scl(62)
+	vr_min := scl(22)
+	if tag < tag_min {
+		value -= tag_min - tag
+		tag = tag_min
 	}
+	if vr < vr_min {
+		value -= vr_min - vr
+		vr = vr_min
+	}
+	if value < 0 do value = 0
+	return Tag_Columns{tag = tag, vr = vr, keyword = keyword, value = value}
 }
 
 // ---------------------------------------------------------------------------
@@ -214,4 +233,84 @@ visible_filtered :: proc(rows: []Tag_Row, filtered: []int, expanded: []bool) -> 
 		}
 	}
 	return out[:]
+}
+
+// ---------------------------------------------------------------------------
+// Binary vs text.
+//
+// `text_utf8` salvages any high bytes into valid UTF-8, which is right for a
+// mis-declared charset but wrong for binary payloads: an UN element holding
+// pixel data came out as a line of mojibake. Binary VRs must never take the
+// text path.
+
+// vr_is_binary reports VRs whose payload is opaque bytes.
+vr_is_binary :: proc(vr: d.VR) -> bool {
+	#partial switch vr {
+	case .OB, .OW, .OF, .OD, .OL, .OV, .UN:
+		return true
+	}
+	return false
+}
+
+// looks_like_text rejects byte runs that are not plausibly text: invalid
+// UTF-8, or any control character other than the NUL/space DICOM uses for
+// padding. This is the guard that keeps random payloads out of the table.
+looks_like_text :: proc(s: string) -> bool {
+	if len(s) == 0 do return false
+	if !utf8.valid_string(s) do return false
+	for r in s {
+		if r == 0 || r == ' ' || r == '\t' || r == '\r' || r == '\n' do continue
+		if r < 0x20 || r == 0x7F do return false
+	}
+	return true
+}
+
+// tag_is_private reports whether a tag lives in a private group. PS3.5:
+// odd group numbers are private.
+tag_is_private :: proc(tag: u32) -> bool {
+	return (tag >> 16) & 1 == 1
+}
+
+// tag_keyword_or_private resolves the dictionary keyword, falling back to a
+// marker that distinguishes a private element from a genuinely unknown
+// standard one. "UnknownTag" for every private tag read as a parser failure.
+tag_keyword_or_private :: proc(tag: u32) -> string {
+	kw := tag_keyword(d.Tag{group = u16(tag >> 16), element = u16(tag & 0xFFFF)})
+	if kw != "" && kw != "UnknownTag" do return kw
+	if tag_is_private(tag) do return "(Private)"
+	return "UnknownTag"
+}
+
+// ---------------------------------------------------------------------------
+// Row presentation.
+
+// display_value substitutes a visible placeholder for an empty cell. A blank
+// cell reads as a parse failure; a dash reads as "this element is empty",
+// which is what it actually means.
+display_value :: proc(v: string) -> string {
+	for c in v {
+		if c != ' ' && c != '\t' && c != 0 do return v
+	}
+	return "—"
+}
+
+// row_shows_disclosure reports whether the row needs a chevron.
+row_shows_disclosure :: proc(r: Tag_Row) -> bool {
+	return r.is_sequence
+}
+
+// Vr_Tone groups VRs for colouring: the VR column tells the reader what kind
+// of data the value is before they parse the letters.
+Vr_Tone :: enum u8 {
+	Numeric,
+	Text,
+	Binary,
+	Sequence,
+}
+
+vr_tone :: proc(vr: d.VR) -> Vr_Tone {
+	if vr == .SQ do return .Sequence
+	if vr_is_binary(vr) do return .Binary
+	if numeric_vr_kind(vr) != .None do return .Numeric
+	return .Text
 }
