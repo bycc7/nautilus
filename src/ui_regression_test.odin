@@ -246,13 +246,17 @@ tag_copy_text_formats_row :: proc(t: ^testing.T) {
 inspector_query_filters_rows :: proc(t: ^testing.T) {
 	s: App_State
 	s.inspector.open = true
+	// `inspector_free_rows` deletes every string a row holds, so hand-built
+	// rows must own theirs (literals here were freed by the deferred cleanup).
 	s.inspector.rows = make([]Tag_Row, 2)
 	s.inspector.rows[0] = Tag_Row{
-		tag = 0x00080005, vr = "CS", keyword = "SpecificCharacterSet",
-		value = "ISO_IR 192",
+		tag = 0x00080005, vr = strings.clone("CS"),
+		keyword = strings.clone("SpecificCharacterSet"),
+		value = strings.clone("ISO_IR 192"),
 	}
 	s.inspector.rows[1] = Tag_Row{
-		tag = 0x00281050, vr = "DS", keyword = "WindowCenter", value = "40",
+		tag = 0x00281050, vr = strings.clone("DS"),
+		keyword = strings.clone("WindowCenter"), value = strings.clone("40"),
 	}
 	defer inspector_free_rows(&s)
 
@@ -311,10 +315,15 @@ tag_double_click_sets_toast_and_clipboard :: proc(t: ^testing.T) {
 
 	s: App_State
 	s.inspector.open = true
+	// `inspector_free_rows` deletes every string in a row, so a row built by
+	// hand must own its strings — string literals here were freed by the
+	// deferred cleanup (the debug allocator flagged it as a bad free).
 	s.inspector.rows = make([]Tag_Row, 1)
 	s.inspector.rows[0] = Tag_Row{
-		tag = 0x00080005, vr = "CS", keyword = "SpecificCharacterSet",
-		value = "ISO_IR 192",
+		tag = 0x00080005,
+		vr = strings.clone("CS"),
+		keyword = strings.clone("SpecificCharacterSet"),
+		value = strings.clone("ISO_IR 192"),
 	}
 	defer inspector_free_rows(&s)
 

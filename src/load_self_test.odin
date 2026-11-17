@@ -17,6 +17,11 @@ load_self_test :: proc(link: string) -> int {
 	s := state_init()
 	defer state_destroy(&s)
 
+	// The tag panel is part of "did the study load", so the self-test drives
+	// it too: a remote frame is keyed by `remote://…`, and an inspector that
+	// can only open paths leaves the panel empty next to a rendered image.
+	s.inspector.open = true
+
 	s.remote.dialog.open = true
 	s.remote.dialog.link = fmt.aprintf("%s", link)
 
@@ -87,6 +92,32 @@ load_self_test :: proc(link: string) -> int {
 		fmt.eprintfln("FAIL  窗格从未被绘制")
 		return 1
 	}
+
+	// The tag refresh runs from update once a frame is adopted.
+	s, _ = update(s, Msg{kind = .Noop})
+	if len(s.inspector.rows) == 0 {
+		fmt.eprintfln("FAIL  标签面板为空（图像已显示）")
+		return 1
+	}
+	if !s.inspector.has_diag {
+		fmt.eprintfln("FAIL  解码诊断没有数据")
+		return 1
+	}
+	if s.inspector.diag.open_err != .None {
+		fmt.eprintfln("FAIL  诊断解析失败: %v", s.inspector.diag.open_err)
+		return 1
+	}
+	modality := ""
+	for r in s.inspector.rows {
+		if r.keyword == "Modality" do modality = r.value
+	}
+	if modality == "" {
+		fmt.eprintfln("FAIL  标签里没有 Modality")
+		return 1
+	}
+	fmt.printfln("tags   %d 行 · Modality=%s · 诊断 %s",
+		len(s.inspector.rows), modality, s.inspector.diag.transfer_syntax)
+
 	fmt.println("LOAD SELF-TEST OK")
 	return 0
 }

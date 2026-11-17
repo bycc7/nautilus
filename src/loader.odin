@@ -95,7 +95,14 @@ load_frame_bytes :: proc(data: []u8, key: string) -> (frame: ^Cached_Frame, err:
 	if perr := d.document_parse_buffer(&doc, data); perr != .None {
 		return nil, fmt.aprintf("parse failed: %v", perr)
 	}
-	return frame_from_document(&doc, key)
+	f, ferr := frame_from_document(&doc, key)
+	if f == nil do return nil, ferr
+	// The bytes are the only way back to this instance's elements: the key is
+	// synthetic, so the tag inspector cannot re-open it from disk. Keep a copy
+	// (the caller frees its buffer as soon as this returns).
+	f.source = make([]u8, len(data))
+	copy(f.source, data)
+	return f, ferr
 }
 
 // frame_from_document is the shared tail: pixel info → decode → 1-bit

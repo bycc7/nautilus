@@ -38,6 +38,13 @@ Cached_Frame :: struct {
 	palette_rgb:   []u8, // Palette Color 的 RGB 表，缓存拥有
 	palette:       d.Palette, // LUT slices owned by the cache
 	decode_ms:     f64,
+	// source is the encoded DICOM this frame was decoded from, when the frame
+	// did not come from a path (a remote instance arrives over HTTP). The tag
+	// inspector needs the file to read its elements, and a synthetic
+	// `remote://` key has nothing to open on disk — keeping the bytes is what
+	// lets the panel show a remote study's tags. nil for local files, which
+	// the inspector re-reads from `key.file`.
+	source:        []u8,
 
 	// LRU 链表：head = 最近使用，tail = 最久未用。侵入式，无单独分配。
 	prev, next: ^Cached_Frame,
@@ -89,6 +96,7 @@ frame_cache_destroy :: proc(c: ^Frame_Cache) {
 frame_cache_free_entry :: proc(e: ^Cached_Frame) {
 	if e.key.file != "" do delete(e.key.file)
 	delete(e.raw)
+	if e.source != nil do delete(e.source)
 	if e.palette_rgb != nil do delete(e.palette_rgb)
 	if e.palette.valid {
 		delete(e.palette.red)

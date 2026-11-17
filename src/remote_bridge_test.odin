@@ -1,5 +1,6 @@
 package nautilus
 
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import rl "../vendor/skald"
@@ -123,9 +124,12 @@ remote_load_rejects_an_empty_or_bad_link :: proc(t: ^testing.T) {
 remote_clear_empties_the_field_and_error :: proc(t: ^testing.T) {
 	sync.lock(&update_calling_tests)
 	defer sync.unlock(&update_calling_tests)
+	// `App_State` owns these strings and update frees them, so a hand-built
+	// state must own them too (a literal here was freed as a bad free).
 	s: App_State
-	s.remote.dialog.link = "http://x"
-	s.remote.dialog.err = "boom"
+	s.remote.dialog.link = strings.clone("http://x")
+	s.remote.dialog.err = strings.clone("boom")
+	defer if s.remote.dialog.err != "" do delete(s.remote.dialog.err)
 	ns, _ := update(s, Msg{kind = .Remote_Clear})
 	testing.expect_value(t, ns.remote.dialog.link, "")
 	testing.expect_value(t, ns.remote.dialog.err, "")

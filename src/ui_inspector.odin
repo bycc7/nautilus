@@ -189,8 +189,18 @@ Diagnostic :: struct {
 // diagnostic panel shows. It never decodes more than frame 0 and never
 // fails: every error is reported in the struct.
 inspect_file_diagnostic :: proc(path: string, allocator := context.allocator) -> (diag: Diagnostic) {
+	return inspect_diagnostic(path, nil, allocator)
+}
+
+// inspect_diagnostic is the same report for a frame whose bytes are in hand.
+// `source` nil means "read it from `path`"; otherwise the buffer is parsed and
+// `path` is only a label (a remote frame's synthetic key).
+inspect_diagnostic :: proc(path: string, source: []u8,
+	allocator := context.allocator) -> (diag: Diagnostic) {
 	diag.path = path
-	if stat, serr := os.stat(path, allocator); serr == nil {
+	if source != nil {
+		diag.filesize = i64(len(source))
+	} else if stat, serr := os.stat(path, allocator); serr == nil {
 		diag.filesize = stat.size
 	}
 
@@ -198,8 +208,13 @@ inspect_file_diagnostic :: proc(path: string, allocator := context.allocator) ->
 	d.document_init(&doc, allocator)
 	defer d.document_destroy(&doc)
 
+	open :: proc(doc: ^d.Document, path: string, source: []u8) -> d.Parse_Error {
+		if source != nil do return d.document_parse_buffer(doc, source)
+		return d.document_open_file_opts(doc, path, d.TAG_PIXEL_DATA)
+	}
+
 	sw := init_stopwatch()
-	diag.open_err = d.document_open_file_opts(&doc, path, d.TAG_PIXEL_DATA)
+	diag.open_err = open(&doc, path, source)
 	diag.open_ms = elapsed_ms(&sw)
 	if diag.open_err != .None {
 		diag.note = fmt.aprintf("open: %v", diag.open_err, allocator = allocator)
@@ -214,7 +229,12 @@ inspect_file_diagnostic :: proc(path: string, allocator := context.allocator) ->
 	// The early stop leaves PixelData itself unparsed; reparse fully for
 	// the diagnostic picture (these runs are offline, not interactive).
 	d.document_reset(&doc)
-	if err := d.document_open_file(&doc, path); err != .None {
+	if source != nil {
+		if err := d.document_parse_buffer(&doc, source); err != .None {
+			diag.note = fmt.aprintf("full parse: %v", err, allocator = allocator)
+			return
+		}
+	} else if err := d.document_open_file(&doc, path); err != .None {
 		diag.note = fmt.aprintf("full parse: %v", err, allocator = allocator)
 		return
 	}
@@ -311,16 +331,33 @@ inspector_free_rows :: proc(s: ^App_State) {
 // viewport adopts a frame, never per UI frame: the refresh re-opens the
 // file, which is far too expensive for the hot path.
 inspector_load_for :: proc(s: ^App_State, path: string) {
-	if path == "" do return
+	inspector_load_for_frame(s, path, nil)
+}
+
+// inspector_load_for_frame rebuilds the panel for one displayed frame.
+//
+// `source` is the encoded DICOM when the frame did not come from disk. A
+// remote instance is keyed by the synthetic `remote://…` path, so opening
+// `path` fails and the panel used to stay empty while the image rendered
+// fine. Passing the bytes keeps local files on the cheap re-open path and
+// gives remote frames the same table.
+inspector_load_for_frame :: proc(s: ^App_State, path: string, source: []u8) {
+	if path == "" && source == nil do return
+
 	doc: d.Document
 	d.document_init(&doc)
 	defer d.document_destroy(&doc)
-	if err := d.document_open_file(&doc, path); err != .None do return
+
+	if source != nil {
+		if err := d.document_parse_buffer(&doc, source); err != .None do return
+	} else {
+		if err := d.document_open_file(&doc, path); err != .None do return
+	}
 
 	inspector_free_rows(s)
 	s.inspector.rows = extract_tag_rows(&doc)
 	s.inspector.filtered = filter_tag_rows(s.inspector.rows, s.inspector.query)
-	s.inspector.diag = inspect_file_diagnostic(path)
+	s.inspector.diag = inspect_diagnostic(path, source)
 	s.inspector.has_diag = true
 }
 

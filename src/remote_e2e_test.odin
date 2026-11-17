@@ -9,6 +9,8 @@ package nautilus
 
 import "core:fmt"
 import "core:net"
+import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -297,4 +299,137 @@ remote_pane_reads_only_live_memory :: proc(t: ^testing.T) {
 		s = ns2
 		time.sleep(1 * time.Millisecond)
 	}
+}
+
+@(test)
+remote_study_populates_the_tag_panel :: proc(t: ^testing.T) {
+	// A remote frame's `key.file` is the synthetic `remote://…` cache key, not
+	// a path on disk. The inspector re-opens the file to read its tags, so a
+	// remote study showed an image and an empty tag panel.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(1), dicom, 49281)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(8)
+	defer state_destroy(&s)
+
+	s.inspector.open = true
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	remote_e2e_drive(t, &s, 400)
+
+	testing.expectf(t, s.vframes[s.active_vp] != nil, "the pane must have a frame")
+	if s.vframes[s.active_vp] == nil do return
+
+	// The refresh the app runs when a frame lands.
+	testing.expectf(t, s.inspector_needs_refresh,
+		"adopting a frame must ask for a tag refresh")
+	sync.lock(&update_calling_tests)
+	ns2, _ := update(s, Msg{kind = .Noop})
+	sync.unlock(&update_calling_tests)
+	s = ns2
+
+	testing.expectf(t, len(s.inspector.rows) > 0,
+		"the tag panel must list the remote frame's tags, got %d rows",
+		len(s.inspector.rows))
+	if len(s.inspector.rows) == 0 do return
+
+	// Spot-check that the values are the remote instance's, not empty.
+	found_modality := false
+	for r in s.inspector.rows {
+		if r.keyword == "Modality" && r.value == "CR" do found_modality = true
+	}
+	testing.expectf(t, found_modality, "the tag rows must carry real values")
+}
+
+@(test)
+remote_tag_refresh_fails_on_the_synthetic_key :: proc(t: ^testing.T) {
+	// The mechanism: `inspector_load_for` opens the path on disk, and a remote
+	// frame's key is `remote://…`. Nothing exists there, so the open fails and
+	// the panel stays empty.
+	s: App_State
+	s.inspector.open = true
+	inspector_load_for(&s, "remote://STUDY/S1/I1")
+	defer inspector_free_rows(&s)
+
+	testing.expectf(t, len(s.inspector.rows) == 0,
+		"a synthetic key cannot be opened from disk (this is the bug)")
+	testing.expectf(t, !s.inspector.has_diag,
+		"no diagnostic can be built from a synthetic key")
+}
+
+@(test)
+remote_study_populates_the_diagnostic_tab :: proc(t: ^testing.T) {
+	// The 解码诊断 tab reads the same file; a synthetic key left it saying
+	// "尚未加载帧" for a remote study.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(1), dicom, 49301)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(8)
+	defer state_destroy(&s)
+
+	s.inspector.open = true
+	s.inspector.active_tab = .Diagnostics
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	remote_e2e_drive(t, &s, 400)
+	if s.vframes[s.active_vp] == nil do testing.fail_now(t, "no frame")
+
+	sync.lock(&update_calling_tests)
+	ns2, _ := update(s, Msg{kind = .Noop})
+	sync.unlock(&update_calling_tests)
+	s = ns2
+
+	testing.expectf(t, s.inspector.has_diag,
+		"the diagnostic tab must have data for a remote frame")
+	if !s.inspector.has_diag do return
+	testing.expectf(t, s.inspector.diag.open_err == .None,
+		"the remote bytes must parse, got %v", s.inspector.diag.open_err)
+	testing.expectf(t, s.inspector.diag.decode_ok, "frame 0 must decode")
+	testing.expectf(t, s.inspector.diag.frame_bytes > 0,
+		"the diagnostic must report the frame size")
+	testing.expectf(t, s.inspector.diag.filesize == i64(len(dicom)),
+		"the diagnostic must report the instance size, got %d", s.inspector.diag.filesize)
+}
+
+@(test)
+local_file_still_reads_tags_from_disk :: proc(t: ^testing.T) {
+	// The remote path keeps `source`; a local frame has none and must keep
+	// using the file on disk.
+	buf := synth_dicom_series(1, "1.2.3", "1.2.3.4", "AP", "PID", "P", "CR")
+	dir, derr := os.make_directory_temp("", "nautilus_tags", context.temp_allocator)
+	if derr != nil do testing.fail_now(t, "cannot make temp dir")
+	defer os.remove_all(dir)
+	path, _ := filepath.join({dir, "img.dcm"}, allocator = context.temp_allocator)
+	_ = os.write_entire_file(path, buf)
+
+	frame, ferr := load_frame_cpu(path)
+	testing.expectf(t, frame != nil, "local load failed: %s", ferr)
+	if frame == nil do return
+	defer free_uncached_frame(frame)
+
+	testing.expectf(t, frame.source == nil,
+		"a disk frame must not duplicate its bytes into the cache")
+
+	s: App_State
+	s.inspector.open = true
+	inspector_load_for_frame(&s, frame.key.file, frame.source)
+	defer inspector_free_rows(&s)
+
+	testing.expectf(t, len(s.inspector.rows) > 0,
+		"a local frame must still list its tags from disk")
+	testing.expectf(t, s.inspector.has_diag, "a local frame must keep its diagnostics")
 }

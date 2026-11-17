@@ -185,6 +185,7 @@ worker_run :: proc(job: Worker_Job) -> Msg {
 free_uncached_frame :: proc(f: ^Cached_Frame) {
 	if f.key.file != "" do delete(f.key.file)
 	delete(f.raw)
+	if f.source != nil do delete(f.source)
 	if f.palette_rgb != nil do delete(f.palette_rgb)
 	free(f)
 }
@@ -590,7 +591,10 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	}
 	if ns.inspector_needs_refresh && ns.inspector.open && ns.frame != nil {
 		ns.inspector_needs_refresh = false
-		inspector_load_for(&ns, ns.frame.key.file)
+		// A remote frame is keyed by a synthetic `remote://` path, so it must
+		// be parsed from the bytes it was decoded from; a local file is
+		// re-read from disk, which keeps the hot path allocation-free.
+		inspector_load_for_frame(&ns, ns.frame.key.file, ns.frame.source)
 	}
 
 	if p, ok := take_dropped(); ok {
