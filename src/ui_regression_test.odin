@@ -417,7 +417,10 @@ status_telemetry_reports_cache_and_perf :: proc(t: ^testing.T) {
 	s.viewports[0].zoom = 1.5
 
 	text := status_telemetry(&s)
-	for want in ([]string{"ct_small.dcm", "512x512", "W 400 / L 40", "1.50x", "缓存 90%", "0 帧", "解码 12.5 ms"}) {
+	// The cache figure is labelled as the cache; the series position (when
+	// there is one) comes first. A bare "N 帧" read as a frame counter.
+	for want in ([]string{"ct_small.dcm", "512x512", "W 400 / L 40", "1.50x",
+		"缓存 0 帧 · 90% 命中", "解码 12.5 ms"}) {
 		testing.expectf(t, strings.contains(text, want), "status %q should mention %q", text, want)
 	}
 	testing.expect(t, !status_telemetry_low_hit(&s), "90% is above the warning line")
@@ -425,6 +428,28 @@ status_telemetry_reports_cache_and_perf :: proc(t: ^testing.T) {
 	s.cache.hits = 1
 	s.cache.misses = 9
 	testing.expect(t, status_telemetry_low_hit(&s), "10% must warn")
+}
+
+// The bottom bar's frame number must be the POSITION in the series, not the
+// cache size. The cache figure climbs from 0 to the cap while a study loads,
+// and presented bare as "N 帧" it read as a frame counter running away.
+@(test)
+status_bar_leads_with_the_series_position :: proc(t: ^testing.T) {
+	s: App_State
+	frame_cache_init(&s.cache, 8, 1 << 20)
+	defer frame_cache_destroy(&s.cache)
+
+	s.status = .Ready
+	s.info.rows = 512
+	s.info.cols = 512
+	s.flips[0] = flip_init([]u32{0, 1, 2, 3, 4})
+	s.flips[0].cursor = 2
+
+	text := status_telemetry(&s)
+	testing.expectf(t, strings.contains(text, "第 3/5 帧"),
+		"the bar must lead with the position in the series: %q", text)
+	testing.expectf(t, strings.contains(text, "缓存 0 帧"),
+		"the cache figure must be labelled as the cache: %q", text)
 }
 
 // ---------------------------------------------------------------------------

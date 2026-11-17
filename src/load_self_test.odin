@@ -131,7 +131,7 @@ load_self_test :: proc(link: string) -> int {
 	}
 	s, _ = update(s, Msg{kind = .Toggle_Cine})
 	shown := make(map[string]bool)
-	for step in 0 ..< min(s.remote.total, 6) {
+	for step in 0 ..< min(s.remote.total * 2, 24) {
 		s, _ = update(s, Msg{kind = .Cine_Tick})
 		want := s.tree.entries[s.flips[s.active_vp].frames[s.flips[s.active_vp].cursor]].path
 		deadline = time.tick_now()

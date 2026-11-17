@@ -698,8 +698,17 @@ status_telemetry :: proc(s: ^App_State) -> string {
 		append(&parts, fmt.tprintf("W %.0f / L %.0f", vp.window.width, vp.window.center))
 	}
 	append(&parts, fmt.tprintf("%.2fx", vp.zoom))
-	append(&parts, fmt.tprintf("缓存 %.0f%%", frame_cache_hit_rate(&s.cache) * 100))
-	append(&parts, fmt.tprintf("%d 帧", frame_cache_len(&s.cache)))
+
+	// Position first, cache second. The bare "N 帧" used to be the CACHE
+	// SIZE, which climbs from 0 to the cap while a study streams in and reads
+	// as "the frame count keeps increasing". What a viewer wants is where it
+	// is in the series; the cache figure stays, but labelled as such.
+	if st := &s.flips[s.active_vp]; len(st.frames) > 0 {
+		cursor := clamp(st.cursor, 0, len(st.frames) - 1)
+		append(&parts, fmt.tprintf("第 %d/%d 帧", cursor + 1, len(st.frames)))
+	}
+	append(&parts, fmt.tprintf("缓存 %d 帧 · %.0f%% 命中",
+		frame_cache_len(&s.cache), frame_cache_hit_rate(&s.cache) * 100))
 	if s.last_decode_ms > 0 {
 		append(&parts, fmt.tprintf("解码 %.1f ms", s.last_decode_ms))
 	}
