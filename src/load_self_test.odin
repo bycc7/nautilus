@@ -16,6 +16,10 @@ import remote "remote"
 load_self_test :: proc(link: string) -> int {
 	s := state_init()
 	defer state_destroy(&s)
+	// Shrink the cache so playback must re-fetch evicted frames — the case
+	// where the status bar's frame tally used to climb without bound.
+	frame_cache_destroy(&s.cache)
+	frame_cache_init(&s.cache, 2, 512 * 1024 * 1024)
 
 	// The tag panel is part of "did the study load", so the self-test drives
 	// it too: a remote frame is keyed by `remote://…`, and an inspector that
@@ -149,6 +153,18 @@ load_self_test :: proc(link: string) -> int {
 		return 1
 	}
 	fmt.printfln("cine   %d 步 · %d 个不同帧", min(s.remote.total, 6), len(shown))
+
+	// The status bar must keep reporting the study's shape while playback
+	// loops: a frame that left the cache is re-fetched, and counting those
+	// re-fetches made the bar climb past the study size (4/4 → 5/4 → 6/4).
+	if s.remote.fetched > s.remote.total {
+		fmt.eprintfln("FAIL  状态栏帧数超过检查总帧数：%d/%d",
+			s.remote.fetched, s.remote.total)
+		return 1
+	}
+	if line := remote_status_line(&s); line != "" {
+		fmt.printfln("status %s", line)
+	}
 
 	fmt.println("LOAD SELF-TEST OK")
 	return 0

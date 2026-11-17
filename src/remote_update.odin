@@ -72,6 +72,8 @@ remote_install_index :: proc(s: ^App_State, study: ^remote.Study_Index) {
 	s.selected_row = -1
 	s.remote.total = len(s.tree.entries)
 	s.remote.fetched = 0
+	if s.remote.arrived != nil do delete(s.remote.arrived)
+	s.remote.arrived = make(map[string]bool)
 
 	// Drop the previous study's panes and release their pins: the entries
 	// they held belong to the old study and must become evictable again.
@@ -166,7 +168,13 @@ remote_pump :: proc(s: ^App_State) {
 				delete(ev.bytes)
 				continue
 			}
-			s.remote.fetched += 1
+			// Count DISTINCT instances: a frame that left the cache is
+			// re-fetched while paging, and a plain counter made the status
+			// bar report more frames than the study holds.
+			if !s.remote.arrived[ev.image_uid] {
+				s.remote.arrived[ev.image_uid] = true
+				s.remote.fetched += 1
+			}
 			frame, ferr := remote_frame_from_bytes(ev.bytes,
 				s.remote.index.study_uid, ev.series_uid, ev.image_uid)
 			delete(ev.bytes)
@@ -202,15 +210,24 @@ remote_pump :: proc(s: ^App_State) {
 	}
 }
 
-// remote_close_session tears down the transport (not the tree).
+// remote_close_session tears down the transport (not the tree). The counters
+// are cleared even when no session is open: `state_destroy` and a failed load
+// both land here, and leaving `arrived` behind would leak it.
 remote_close_session :: proc(s: ^App_State) {
-	if s.remote.session == nil do return
-	remote.session_close(s.remote.session)
-	s.remote.session = nil
+	if s.remote.session != nil {
+		remote.session_close(s.remote.session)
+		s.remote.session = nil
+	}
 	if s.remote.index != nil {
 		remote.free_study(s.remote.index)
 		s.remote.index = nil
 	}
+	if s.remote.arrived != nil {
+		delete(s.remote.arrived)
+		s.remote.arrived = nil
+	}
+	s.remote.fetched = 0
+	s.remote.total = 0
 }
 
 // remote_close_all closes both the live session and an index still loading.

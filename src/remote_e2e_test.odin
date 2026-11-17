@@ -327,9 +327,10 @@ remote_study_populates_the_tag_panel :: proc(t: ^testing.T) {
 	testing.expectf(t, s.vframes[s.active_vp] != nil, "the pane must have a frame")
 	if s.vframes[s.active_vp] == nil do return
 
-	// The refresh the app runs when a frame lands.
-	testing.expectf(t, s.inspector_needs_refresh,
-		"adopting a frame must ask for a tag refresh")
+	// The drive loop runs `update`, which consumes the refresh request the
+	// moment a frame is adopted — so the flag is only observable until then.
+	// Assert the OUTCOME here (the panel filled itself), and pin the request
+	// itself in `install_cached_asks_for_a_tag_refresh` below.
 	sync.lock(&update_calling_tests)
 	ns2, _ := update(s, Msg{kind = .Noop})
 	sync.unlock(&update_calling_tests)
@@ -575,4 +576,82 @@ disk_pool_cannot_open_a_synthetic_key :: proc(t: ^testing.T) {
 		"the disk loader must not resolve a synthetic key")
 	testing.expectf(t, err != "", "the failure must be reported, got %q", err)
 	if frame != nil do free_uncached_frame(frame)
+}
+
+@(test)
+remote_status_line_numbers_are_stable :: proc(t: ^testing.T) {
+	// The bottom bar must report the study's shape, not a running tally that
+	// grows while playback loops.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(4), dicom, 49501)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(2) // two frames of room for four
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+	remote_e2e_drive(t, &s, 600)
+
+	series_count := len(s.remote.index.series)
+	line0 := remote_status_line(&s)
+
+	sync.lock(&update_calling_tests)
+	ns_on, _ := update(s, Msg{kind = .Toggle_Cine})
+	sync.unlock(&update_calling_tests)
+	s = ns_on
+
+	// Play a few laps; the series count must not move and the frame tally
+	// must not climb past the study's size.
+	for step in 0 ..< 20 {
+		sync.lock(&update_calling_tests)
+		ns2, _ := update(s, Msg{kind = .Cine_Tick})
+		sync.unlock(&update_calling_tests)
+		s = ns2
+		sync.lock(&update_calling_tests)
+		ns3, _ := update(s, Msg{kind = .Remote_Poll})
+		sync.unlock(&update_calling_tests)
+		s = ns3
+	}
+
+	testing.expectf(t, len(s.remote.index.series) == series_count,
+		"the series count must not change, was %d now %d",
+		series_count, len(s.remote.index.series))
+	testing.expectf(t, s.remote.fetched <= s.remote.total,
+		"the frame tally must not exceed the study size: %d/%d",
+		s.remote.fetched, s.remote.total)
+}
+
+@(test)
+install_cached_asks_for_a_tag_refresh :: proc(t: ^testing.T) {
+	// Adopting a frame must ask for a tag refresh; `update` consumes the flag
+	// on the next pass, so assert it right where it is set.
+	s: App_State
+	defer state_destroy(&s)
+
+	study := new(remote.Study_Index)
+	study.study_uid = strings.clone("STUDY")
+	study.series = make([]remote.Remote_Series, 0)
+	s.remote.index = study
+	s.tree = remote_tree_from_index(study)
+	s.has_tree = true
+	s.status = .Ready
+
+	frame := new(Cached_Frame)
+	frame.key.file = strings.clone("remote://STUDY/S1/I1")
+	frame.info.cols = 2
+	frame.info.rows = 2
+	frame.info.frame_bytes = 4
+	frame.raw = make([]u8, 4)
+
+	install_cached(&s, frame, s.active_vp)
+	testing.expectf(t, s.inspector_needs_refresh,
+		"adopting a frame must ask for a tag refresh")
+	testing.expectf(t, s.vframes[s.active_vp] == frame,
+		"the pane must adopt the frame")
 }

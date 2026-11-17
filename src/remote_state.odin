@@ -15,9 +15,17 @@ Remote_Session_State :: struct {
 	loading: ^remote.Session,
 	endpoint: remote.Endpoint,
 	index:   ^remote.Study_Index, // owned; mirrored into `tree`
-	// total is how many frames the study holds, fetched how many arrived.
+	// total is how many frames the study holds; fetched counts how many of
+	// them have arrived at least once.
+	//
+	// `fetched` must count DISTINCT instances, not downloads. Playback pages
+	// past the cache, so an evicted frame is re-fetched every lap; counting
+	// requests made the status bar's "N/M 帧" climb without bound (4/4 → 5/4
+	// → 6/4 …) while the study never grew. `arrived` is the set that keeps it
+	// honest.
 	total:   int,
 	fetched: int,
+	arrived: map[string]bool,
 	// pending_bytes holds a downloaded instance until update installs it.
 	pending_bytes: []u8,
 	pending_series: string,
