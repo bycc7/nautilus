@@ -1,6 +1,6 @@
 # 远程检查加载：设计规范
 
-状态：**已批准**（2026-11-17）。交互设计原文：`document/remote-study-load`（`.ryugi/artifacts/document/remote-study-load/doc.xml`）。
+状态：**已实现**（2026-11-17，9 个任务全部完成，128 项测试全绿）。交互设计原文：`document/remote-study-load`（`.ryugi/artifacts/document/remote-study-load/doc.xml`）。
 
 ## 1. 目标与边界
 
