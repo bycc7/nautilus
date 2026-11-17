@@ -7,6 +7,7 @@ package nautilus
 // remote package.
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import rl "../vendor/skald"
 
@@ -35,7 +36,24 @@ REMOTE_FIELD_ID :: rl.Widget_ID(0x7B01)
 remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 	on_link: proc(v: string) -> Msg, on_load: Msg, on_clear: Msg) -> rl.View {
 	th := ctx.theme
-	if !s.remote.dialog.open do return rl.spacer(0)
+	// NOTE: no early return here. `dialog` must be BUILT every frame even
+	// when closed — it is the node that stamps the modal rect the input
+	// layer uses to swallow clicks. Returning a spacer instead let every
+	// click fall through to the viewport underneath.
+
+	// `dialog` seeds focus only on its open transition, and on that frame the
+	// text input has not registered yet — so the seed lands on nothing and no
+	// caret ever appears. Re-assert focus while the dialog is open and no
+	// text field owns it. Clicking another widget inside the dialog still
+	// wins: this only fires when nothing focusable holds focus.
+	// `widget_resolve_id` ORs an "explicit" bit into every non-zero id, so
+	// the widget registers under `REMOTE_FIELD_ID | EXPLICIT`. Focusing the
+	// raw constant pointed at a slot that never existed — the field showed
+	// a placeholder, never a caret, and keystrokes went nowhere.
+	field_id := REMOTE_FIELD_ID | rl.WIDGET_ID_EXPLICIT_BIT
+	if !rl.is_typing(ctx) && ctx.widgets.focused_id == 0 {
+		rl.widget_focus(ctx, field_id)
+	}
 
 	field := rl.text_input(ctx, s.remote.dialog.link, on_link,
 		id = REMOTE_FIELD_ID,
@@ -103,7 +121,7 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 	return rl.dialog(ctx, s.remote.dialog.open, body,
 		on_dismiss = proc() -> Msg { return Msg{kind = .Remote_Close} },
 		id = REMOTE_DIALOG_ID,
-		initial_focus = REMOTE_FIELD_ID,
+		initial_focus = field_id,
 		width = scl(520),
 		padding = th.spacing.md,
 		bg = th.color.elevated,
@@ -119,4 +137,20 @@ remote_status_line :: proc(s: ^App_State) -> string {
 	return fmt.aprintf("%s · %s · %d 序列 · %d/%d 帧",
 		idx.patient_name, idx.study_desc, len(idx.series),
 		s.remote.fetched, s.remote.total)
+}
+
+// viewport_input strips pointer state while the remote dialog is up.
+//
+// Skald's dialog stamps its modal rect during RENDER, so the first frame a
+// dialog is visible its rect is still empty and a click in that frame falls
+// through to the canvas (which then re-windows the image). Gating here makes
+// the modal behave from the very first frame.
+viewport_input :: proc(in_: rl.Input, modal_open: bool) -> rl.Input {
+	if !modal_open do return in_
+	out := in_
+	out.mouse_pressed = {}
+	out.mouse_released = {}
+	out.mouse_buttons = {}
+	out.scroll = {}
+	return out
 }

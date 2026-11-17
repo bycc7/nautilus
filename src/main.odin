@@ -181,7 +181,7 @@ vp_canvas :: proc(ctx: ^rl.Ctx(Msg), s: App_State, i: int) -> rl.View {
 			has_tree = s.has_tree,
 			tool = s.tool,
 		},
-		input = ctx.input^,
+		input = viewport_input(ctx.input^, s.remote.dialog.open),
 		theme = ctx.theme,
 	}
 	return rl.canvas(ctx, payload, paint_viewport, min_w = 160, min_h = 120)

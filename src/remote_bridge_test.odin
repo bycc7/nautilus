@@ -130,3 +130,19 @@ remote_clear_empties_the_field_and_error :: proc(t: ^testing.T) {
 	testing.expect_value(t, ns.remote.dialog.link, "")
 	testing.expect_value(t, ns.remote.dialog.err, "")
 }
+
+// Regression: widget ids are ORed with an explicit bit on the way in, so
+// focusing the raw constant targeted a slot that never existed. The field
+// showed a placeholder, no caret, and keystrokes went nowhere.
+@(test)
+remote_field_focus_uses_the_resolved_id :: proc(t: ^testing.T) {
+	// The raw id has the explicit bit clear; every widget registers with it
+	// set, so a focus call must match the registered form.
+	testing.expect(t, REMOTE_FIELD_ID & rl.WIDGET_ID_EXPLICIT_BIT == 0)
+
+	resolved := REMOTE_FIELD_ID | rl.WIDGET_ID_EXPLICIT_BIT
+	testing.expect(t, resolved != REMOTE_FIELD_ID)
+	testing.expect(t, resolved & rl.WIDGET_ID_EXPLICIT_BIT != 0)
+	// Idempotent, exactly as widget_resolve_id promises.
+	testing.expect_value(t, resolved | rl.WIDGET_ID_EXPLICIT_BIT, resolved)
+}

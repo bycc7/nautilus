@@ -2,3 +2,7 @@
 #artifacts/*
 #!artifacts/document/
 #artifacts/document/*/.artifact-id
+config.json
+artifacts/*
+!artifacts/document/
+artifacts/document/*/.artifact-id
