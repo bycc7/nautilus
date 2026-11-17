@@ -7,8 +7,6 @@ package nautilus
 // remote package.
 
 import "core:fmt"
-import "core:os"
-import "core:strings"
 import rl "../vendor/skald"
 
 Remote_Dialog :: struct {
@@ -20,84 +18,81 @@ Remote_Dialog :: struct {
 	status: string,
 }
 
-REMOTE_DIALOG_ID :: rl.Widget_ID(0x7B00)
+// Explicit widget-id block. Ranges are owned per surface — the toolbar owns
+// 0x7B00..0x7B0F, the inspector 0x7A00.. — and MUST NOT overlap: two widgets
+// sharing a slot make Skald's kind check reset the survivor's state every
+// frame. That is exactly how this dialog lost its caret: the toolbar's
+// 0x7B00/0x7B01 buttons stamped the field's slot as a Click_Zone, so
+// `widget_get(.Text_Input)` saw a kind mismatch and zeroed `cursor_pos`, and
+// every keystroke inserted at 0 while arrows and Backspace acted on nothing.
+REMOTE_DIALOG_ID :: rl.Widget_ID(0x7C00)
+REMOTE_FIELD_ID :: rl.Widget_ID(0x7C01)
+REMOTE_CLEAR_ID :: rl.Widget_ID(0x7C02)
+REMOTE_LOAD_ID :: rl.Widget_ID(0x7C03)
 
-// remote_link_buffer parks the field's text for update to own: the input
-// callback only sees a frame-arena string.
-remote_link_buffer: string
-
-// remote_link_live is the field's text as of its own last edit. The app
-// state reaches the view one frame late (`on_link` only queues the value and
-// `update` owns it next frame), so feeding `s.remote.dialog.link` straight
-// back made the widget see a shorter string every frame: it clamped the
-// caret to 0, arrows snapped back and Backspace had nothing to delete. Bind
-// the field to this instead — it is updated inside the same build, so the
-// value the widget reads always matches what it produced.
-remote_link_live: string
-remote_link_live_valid: bool
-
-// link_edit is the dialog's field state (text is `remote_link_live`).
-link_edit: Link_Edit
-
-remote_link_live_set :: proc(v: string) {
-	if remote_link_live != "" do delete(remote_link_live)
-	remote_link_live = strings.clone(v)
-	remote_link_live_valid = true
-}
-
-remote_link_live_reset :: proc() {
-	if remote_link_live != "" do delete(remote_link_live)
-	remote_link_live = ""
-	remote_link_live_valid = false
-	link_edit = Link_Edit{text = "", caret = 0, focused = false}
-}
-
-// `v` is a frame-arena string: the text input builds its result in the
-// frame allotment, which dies when this frame ends. `update` runs on the
-// next frame, so storing the slice left it dangling — the app state then
-// read freed memory (usually zeros), which is why the field's value never
-// advanced: the caret clamped back to 0 every frame, Backspace had nothing
-// to delete, and Load sent an empty link. Own the bytes here instead.
-remote_queue_link :: proc(v: string) {
-	remote_link_live_set(v)
-	if remote_link_buffer != "" do delete(remote_link_buffer)
-	remote_link_buffer = strings.clone(v)
-}
-REMOTE_FIELD_ID :: rl.Widget_ID(0x7B01)
-
-// remote_dialog_view builds the modal. `on_link` receives every edit,
-// `on_load` fires on the button or Enter, `on_clear` empties the field.
+// remote_dialog_view builds the modal. `on_load` fires on the button or
+// Enter, `on_clear` empties the field.
 remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
-	on_link: proc(v: string) -> Msg, on_load: Msg, on_clear: Msg) -> rl.View {
+	on_load: Msg, on_clear: Msg) -> rl.View {
 	th := ctx.theme
 	// NOTE: no early return here. `dialog` must be BUILT every frame even
 	// when closed — it is the node that stamps the modal rect the input
 	// layer uses to swallow clicks. Returning a spacer instead let every
 	// click fall through to the viewport underneath.
+	field_id := REMOTE_FIELD_ID | rl.WIDGET_ID_EXPLICIT_BIT
+	open := s.remote.dialog.open
 
-	link_edit.text = remote_link_live
-	before_edit := link_edit.text
-	if s.remote.dialog.open {
-		link_key_edit(&link_edit, ctx.input^, context.temp_allocator)
-	}
-	if link_edit.text != before_edit {
-		// Own the bytes before the frame allotment dies, then keep the field
-		// reading that stable string so the caret index stays valid.
-		remote_queue_link(link_edit.text)
-		link_edit.text = remote_link_live
-		rl.send(ctx, Msg{kind = .Remote_Link})
+	// The field owns the keyboard while the dialog is up. Skald's `dialog`
+	// seeds focus only on its open transition, and the field is built before
+	// that call, so the seed landed a frame late — the first keystrokes went
+	// to whatever was focused before Ctrl+T (the tag search, a picker) and
+	// the caret never appeared. Assert it here, before the widget builds, and
+	// park the previous owner so closing hands it back. The field is the
+	// modal's only focusable widget, so this can't fight Tab.
+	if open && ctx.widgets.focused_id != field_id {
+		if ctx.widgets.focus_return_id == 0 {
+			ctx.widgets.focus_return_id = ctx.widgets.focused_id
+		}
+		rl.widget_focus(ctx, field_id)
 	}
 
-	field := link_field(ctx, th, link_edit)
-	if s.remote.dialog.open && !link_edit.focused {
-		link_edit.focused = true
+	on_link :: proc(v: string) -> Msg {
+		return Msg{kind = .Remote_Link, text = v}
 	}
+
+	// A real `text_input`: it owns the caret, selection, Backspace/Delete,
+	// clipboard, IME and click-to-place, and it sets `wants_text_input` so
+	// the run loop turns SDL text input on. The app-owned copy this replaced
+	// had to re-implement all of that, and got it wrong — no SDL text-input
+	// request (so nothing could be typed), a caret clamped to 0 every frame
+	// (so arrows snapped back and Backspace had nothing to delete), and a
+	// sticky global focus latch that leaked across dialogs.
+	//
+	// The one-frame lag between `on_link` and `update` is the framework's
+	// normal contract: the widget keeps its own `cursor_pos`, and the value
+	// only ever grows because update stores the clone it was handed.
+	//
+	// `disabled` while closed keeps the invisible field out of the Tab ring
+	// and stops it claiming SDL text input behind a closed modal.
+	field := rl.text_input(ctx, s.remote.dialog.link, on_link,
+		id          = REMOTE_FIELD_ID,
+		placeholder = "粘贴阅片链接（http://… 或 lwbsviewer://…）",
+		height      = scl(30),
+		font_size   = th.font.size_sm,
+		padding     = {scl(6), scl(4)},
+		bg          = th.color.bg,
+		fg          = th.color.fg,
+		border      = th.color.border,
+		disabled    = !open,
+		escape_clears = false,
+		invalid     = s.remote.dialog.err != "",
+	)
 
 	// Busy replaces the buttons with a status line: the dialog stays open
 	// so a failure can be reported in place.
 	actions := rl.row(
 		rl.spacer(scl(8)),
-		rl.text("清空", th.color.fg_muted, th.font.size_xs),
+		rl.text("加载中…", th.color.fg_muted, th.font.size_xs),
 		width = 0, height = scl(24), cross_align = .Center,
 	)
 	if !s.remote.dialog.busy {
@@ -107,12 +102,12 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 				rl.text("清空", th.color.fg_muted, th.font.size_xs),
 				height = scl(26), padding = th.spacing.sm,
 				bg = th.color.surface, radius = th.radius.sm, cross_align = .Center,
-			), on_clear, id = rl.Widget_ID(0x7B02)),
+			), on_clear, id = REMOTE_CLEAR_ID, focusable = false),
 			rl.clickable(ctx, rl.row(
 				rl.text("加载", th.color.primary, th.font.size_xs),
 				height = scl(26), padding = th.spacing.sm,
 				bg = th.color.elevated, radius = th.radius.sm, cross_align = .Center,
-			), on_load, id = rl.Widget_ID(0x7B03)),
+			), on_load, id = REMOTE_LOAD_ID, focusable = false),
 			width = 0, height = scl(32), spacing = th.spacing.sm, cross_align = .Center,
 		)
 	}
@@ -144,7 +139,7 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 		cross_align = .Stretch,
 	)
 
-	return rl.dialog(ctx, s.remote.dialog.open, body,
+	return rl.dialog(ctx, open, body,
 		on_dismiss = proc() -> Msg { return Msg{kind = .Remote_Close} },
 		id = REMOTE_DIALOG_ID,
 		width = scl(520),
@@ -178,40 +173,4 @@ viewport_input :: proc(in_: rl.Input, modal_open: bool) -> rl.Input {
 	out.mouse_buttons = {}
 	out.scroll = {}
 	return out
-}
-
-// link_field renders the remote link input. App-owned: the caret index, the
-// text and the focus flag all live in `Link_Edit`, so no widget state can
-// reset them between frames.
-link_field :: proc(ctx: ^rl.Ctx(Msg), th: ^rl.Theme, e: Link_Edit) -> rl.View {
-	fs := th.font.size_sm
-	caret := clamp(e.caret, 0, len(e.text))
-
-	caret_bar := rl.rect([2]f32{scl(1), fs}, th.color.fg, 0)
-
-	content: rl.View
-	if len(e.text) == 0 {
-		content = rl.row(
-			caret_bar,
-			rl.text("粘贴阅片链接（http://… 或 lwbsviewer://…）", th.color.fg_muted, fs),
-			height = fs + scl(4), cross_align = .Center,
-		)
-	} else {
-		content = rl.row(
-			rl.text(e.text[:caret], th.color.fg, fs),
-			caret_bar,
-			rl.text(e.text[caret:], th.color.fg, fs),
-			height = fs + scl(4), cross_align = .Center,
-		)
-	}
-
-	return rl.row(
-		content,
-		width = scl(520),
-		height = scl(30),
-		padding = scl(6),
-		bg = th.color.bg,
-		radius = th.radius.sm,
-		cross_align = .Center,
-	)
 }

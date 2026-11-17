@@ -1,6 +1,5 @@
 package nautilus
 
-import "core:mem"
 import "core:testing"
 import rl "../vendor/skald"
 
@@ -40,58 +39,31 @@ dialog_answers_escape_and_enter :: proc(t: ^testing.T) {
 }
 
 @(test)
-link_field_edits_where_the_caret_is :: proc(t: ^testing.T) {
-	arena: mem.Arena
-	mem.arena_init(&arena, make([]byte, 4096))
-	alloc := mem.arena_allocator(&arena)
+dialog_key_bindings_toggle_load_and_dismiss :: proc(t: ^testing.T) {
+	// `handle_key` is the app-level layer that runs before every view; it has
+	// to route the dialog's chords even though the field is app-owned.
+	app_dialog_open = true
+	app_dialog_has_link = true
+	defer {
+		app_dialog_open = false
+		app_dialog_has_link = false
+	}
 
-	// Typing appends at the caret and leaves it at the end. The widget this
-	// replaced reset the caret to 0 every frame, so the next character landed
-	// in front of the previous one.
-	e := Link_Edit{text = "", caret = 0, focused = true}
-	link_key_edit(&e, rl.Input{text = "abc"}, alloc)
-	testing.expect_value(t, e.text, "abc")
-	testing.expect_value(t, e.caret, 3)
-
-	// Left, then Backspace: deletes the character before the caret. This is
-	// the exact report — arrows moved but snapped back, Backspace did nothing.
-	link_key_edit(&e, rl.Input{keys_pressed = {.Left}}, alloc)
-	testing.expect_value(t, e.caret, 2)
-	link_key_edit(&e, rl.Input{keys_pressed = {.Backspace}}, alloc)
-	testing.expect_value(t, e.text, "ac")
-	// The caret stays where the deleted character was: between 'a' and 'c'.
-	testing.expect_value(t, e.caret, 1)
-
-	// Backspace at the start is a no-op rather than an error.
-	link_key_edit(&e, rl.Input{keys_pressed = {.Home}}, alloc)
-	link_key_edit(&e, rl.Input{keys_pressed = {.Backspace}}, alloc)
-	testing.expect_value(t, e.text, "ac")
-	testing.expect_value(t, e.caret, 0)
-
-	// Delete removes forward.
-	link_key_edit(&e, rl.Input{keys_pressed = {.Delete}}, alloc)
-	testing.expect_value(t, e.text, "c")
-
-	mem.arena_free_all(&arena)
-}
-
-@(test)
-link_field_moves_by_rune_not_byte :: proc(t: ^testing.T) {
-	arena: mem.Arena
-	mem.arena_init(&arena, make([]byte, 4096))
-	alloc := mem.arena_allocator(&arena)
-
-	e := Link_Edit{text = "中文", caret = len("中文"), focused = true}
-	link_key_edit(&e, rl.Input{keys_pressed = {.Left}}, alloc)
-	testing.expect_value(t, e.caret, len("中"))
-	link_key_edit(&e, rl.Input{keys_pressed = {.Backspace}}, alloc)
-	testing.expect_value(t, e.text, "文")
-	testing.expect_value(t, e.caret, 0)
-
-	// A held Ctrl must not insert the letter as text (Ctrl+V is paste).
-	e2 := Link_Edit{focused = true}
-	link_key_edit(&e2, rl.Input{text = "v", modifiers = {.Ctrl}}, alloc)
-	testing.expect_value(t, e2.text, "")
-
-	mem.arena_free_all(&arena)
+	// Ctrl+T toggles the modal shut (spec §4).
+	testing.expect_value(t,
+		handle_key(rl.Key_Event{key = .T, mods = {.Ctrl}, pressed = true}).kind,
+		Msg_Kind.Remote_Close)
+	// Enter is Load; Esc is Close.
+	testing.expect_value(t,
+		handle_key(rl.Key_Event{key = .Enter, pressed = true}).kind,
+		Msg_Kind.Remote_Load)
+	testing.expect_value(t,
+		handle_key(rl.Key_Event{key = .Escape, pressed = true}).kind,
+		Msg_Kind.Remote_Close)
+	// Viewer shortcuts must stay dead while the modal owns the keyboard.
+	for k in ([]rl.Key{.H, .Space, .Delete, .Left, .Right, .R}) {
+		testing.expect_value(t,
+			handle_key(rl.Key_Event{key = k, pressed = true}).kind,
+			Msg_Kind.Noop)
+	}
 }

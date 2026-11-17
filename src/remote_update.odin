@@ -8,11 +8,16 @@ import "core:fmt"
 import "core:strings"
 import remote "remote"
 
-// remote_begin_load parses the pasted link, opens the session (the index
-// request is synchronous), builds the sidebar tree, and queues every frame
-// with the first one visible.
+// remote_begin_load parses the pasted link and starts the index request.
+//
+// It never waits: the non-blocking socket is advanced a little by
+// `remote_pump` on every frame, so the window keeps painting while the
+// hospital answers. The old code called `session_wait(15000)` here, which
+// froze the whole UI (up to 15 s) with no "loading" feedback — it read as
+// "Load does nothing".
 remote_begin_load :: proc(s: ^App_State) {
 	dlg := &s.remote.dialog
+	if dlg.busy do return
 	dlg.err = ""
 
 	if strings.trim_space(dlg.link) == "" {
@@ -26,59 +31,53 @@ remote_begin_load :: proc(s: ^App_State) {
 		return
 	}
 
-	dlg.busy = true
-	dlg.status = "正在读取索引…"
-
 	h, serr := remote.session_open(ep)
 	if serr != .None {
-		dlg.busy = false
 		dlg.err = "无法建立会话"
 		return
 	}
 
-	// The session fetched the index synchronously; its first event carries
-	// either the study or the server's error.
-	ev := remote.session_wait(h, 15000)
-	#partial switch ev.kind {
-	case .Index_Ready:
-	case .Failed:
-		dlg.busy = false
-		dlg.err = ev.err
-		remote.session_close(h)
-		return
-	case:
-		dlg.busy = false
-		dlg.err = "索引读取超时"
-		remote.session_close(h)
-		return
+	// The study already on screen stays up until the new index is ready:
+	// a failed load leaves the viewer exactly as it was.
+	if s.remote.loading != nil {
+		remote.session_close(s.remote.loading)
 	}
-
-	// Replace whatever was open: a remote study is a different study.
-	remote_close_session(s)
-	s.remote.session = h
+	s.remote.loading = h
 	s.remote.endpoint = ep
-	s.remote.index = ev.study
+	dlg.busy = true
+	dlg.status = "正在读取索引…"
+}
+
+// remote_install_index promotes the loading session, replaces the sidebar
+// with the freshly indexed study, and queues every frame with the first one
+// visible (spec §2.5).
+remote_install_index :: proc(s: ^App_State, study: ^remote.Study_Index) {
+	// Drop the previous study's session and index only now, when there is a
+	// replacement in hand.
+	remote_close_session(s)
+	s.remote.session = s.remote.loading
+	s.remote.loading = nil
+	s.remote.index = study
 
 	if s.has_tree {
 		sidebar_destroy_rows(s.rows)
 		study_tree_destroy(&s.tree)
 		s.has_tree = false
 	}
-	s.tree = remote_tree_from_index(ev.study)
+	s.tree = remote_tree_from_index(study)
 	s.has_tree = true
 	s.rows = sidebar_build_rows(&s.tree, &s.expanded)
 	s.selected_row = -1
 	s.remote.total = len(s.tree.entries)
 	s.remote.fetched = 0
 
-	// Queue the whole study with the first frame visible (spec §2.5).
-	dlg.status = fmt.aprintf("已载入 %d 个序列，开始拉取图像…", len(ev.study.series))
 	remote_queue_all(s, true)
 
+	dlg := &s.remote.dialog
 	dlg.busy = false
-	dlg.open = false
 	dlg.status = ""
-	set_status(s, fmt.aprintf("远端检查：%s · %d 帧", ev.study.study_desc, s.remote.total))
+	dlg.open = false
+	set_status(s, fmt.aprintf("远端检查：%s · %d 帧", study.study_desc, s.remote.total))
 }
 
 // remote_queue_all enqueues every frame, with the first series' first frame
@@ -99,16 +98,57 @@ remote_queue_all :: proc(s: ^App_State, visible_first: bool) {
 	}
 }
 
-// remote_pump drains finished downloads: each becomes a cache frame, and the
-// first one is shown so the user sees an image without clicking.
+// remote_needs_poll reports whether the transport still has work only
+// `remote_pump` can advance. `view` uses it to wake `update` once per frame;
+// the socket produces no Msg of its own, so without this wake-up the index
+// (and every frame after it) would sit in the buffer until some unrelated
+// click happened to trigger an update.
+remote_needs_poll :: proc(s: App_State) -> bool {
+	if s.remote.loading != nil do return true
+	return remote.session_pending(s.remote.session)
+}
+
+// remote_pump drains both phases: an index in flight, then finished
+// downloads. Non-blocking; safe to call several times a frame.
 remote_pump :: proc(s: ^App_State) {
+	// Phase 1: the dialog is open and the index request is in flight.
+	if h := s.remote.loading; h != nil {
+		for {
+			ev, got := remote.session_poll(h)
+			if !got do break
+			#partial switch ev.kind {
+			case .Index_Ready:
+				if s.remote.loading == h {
+					remote_install_index(s, ev.study)
+				} else if ev.study != nil {
+					remote.free_study(ev.study)
+				}
+				return
+			case .Failed:
+				dlg := &s.remote.dialog
+				dlg.busy = false
+				dlg.status = ""
+				dlg.err = strings.clone(ev.err)
+				remote.session_close(h)
+				s.remote.loading = nil
+				return
+			case:
+			}
+		}
+	}
+
 	if s.remote.session == nil do return
 
+	// Phase 2: downloads.
 	for {
 		ev, got := remote.session_poll(s.remote.session)
 		if !got do break
 		#partial switch ev.kind {
 		case .Frame_Ready:
+			if s.remote.index == nil {
+				delete(ev.bytes)
+				continue
+			}
 			s.remote.fetched += 1
 			frame, ferr := remote_frame_from_bytes(ev.bytes,
 				s.remote.index.study_uid, ev.series_uid, ev.image_uid)
@@ -128,6 +168,10 @@ remote_pump :: proc(s: ^App_State) {
 			}
 		case .Failed:
 			set_status(s, fmt.aprintf("取图失败：%s", ev.err))
+		case .Index_Ready:
+			// Only the loading phase reports this; free a duplicate so the
+			// parsed study cannot leak.
+			if ev.study != nil do remote.free_study(ev.study)
 		case:
 		}
 	}
@@ -142,4 +186,23 @@ remote_close_session :: proc(s: ^App_State) {
 		remote.free_study(s.remote.index)
 		s.remote.index = nil
 	}
+}
+
+// remote_close_all closes both the live session and an index still loading.
+remote_close_all :: proc(s: ^App_State) {
+	if s.remote.loading != nil {
+		remote.session_close(s.remote.loading)
+		s.remote.loading = nil
+	}
+	remote_close_session(s)
+}
+
+// remote_close_loading cancels an index request that is still in flight and
+// clears the dialog's busy state. The installed study (if any) is untouched.
+remote_close_loading :: proc(s: ^App_State) {
+	if s.remote.loading == nil do return
+	remote.session_close(s.remote.loading)
+	s.remote.loading = nil
+	s.remote.dialog.busy = false
+	s.remote.dialog.status = ""
 }

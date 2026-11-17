@@ -67,6 +67,12 @@ Msg :: struct {
 	kind: Msg_Kind,
 	row:  int,
 	vp:   int, // Page_*: panel to page; Set_Active_Vp: panel to activate
+	// text carries a string the view produced (Remote_Link: the field's new
+	// value). It points into the frame arena, which outlives `update` in the
+	// same frame — the same contract `text_input`'s on_change relies on. A
+	// global hand-off slot instead aliased across dialogs and leaked between
+	// tests.
+	text: string,
 }
 
 @(private)
@@ -103,6 +109,10 @@ state_init :: proc() -> App_State {
 }
 
 state_destroy :: proc(s: ^App_State) {
+	// Tear the remote transport down first: it owns the index the tree was
+	// converted from and any socket still open.
+	remote_close_all(s)
+	if s.remote.dialog.link != "" do delete(s.remote.dialog.link)
 	if s.path != "" do delete(s.path)
 	if s.last_dir != "" do delete(s.last_dir)
 	if s.err != "" do delete(s.err)
@@ -529,20 +539,31 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	case .Remote_Open:
 		ns.remote.dialog.open = true
 		ns.remote.dialog.err = ""
-		remote_link_live_reset()
+		// Reopening shows the link that is still in app state: the field is
+		// bound to `dialog.link`, so what the user sees and what Enter would
+		// load stay the same string.
 
 	case .Remote_Close:
 		ns.remote.dialog.open = false
+		// Esc while the index is still in flight cancels that load; an
+		// already-installed study is left alone (spec §4).
+		if ns.remote.loading != nil {
+			remote_close_loading(&ns)
+		}
 
 	case .Remote_Link:
-		// The text input hands over a frame-arena string; own it here.
+		// The text input hands over a frame-arena string; own the bytes
+		// here, before the arena dies.
 		if ns.remote.dialog.link != "" do delete(ns.remote.dialog.link)
-		ns.remote.dialog.link = strings.clone(remote_link_buffer)
+		ns.remote.dialog.link = strings.clone(m.text)
+		// Editing after a failure clears the red line: it described the
+		// link that was just replaced.
+		ns.remote.dialog.err = ""
 
 	case .Remote_Clear:
+		if ns.remote.dialog.link != "" do delete(ns.remote.dialog.link)
 		ns.remote.dialog.link = ""
 		ns.remote.dialog.err = ""
-		remote_link_live_reset()
 
 	case .Remote_Load:
 		remote_begin_load(&ns)

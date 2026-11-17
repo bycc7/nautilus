@@ -9,6 +9,10 @@ Remote_Session_State :: struct {
 	dialog: Remote_Dialog,
 
 	session: ^remote.Session,
+	// loading is the session whose index request is still in flight. It is
+	// promoted to `session` when the index arrives, so the study already on
+	// screen keeps working until the new one is ready.
+	loading: ^remote.Session,
 	endpoint: remote.Endpoint,
 	index:   ^remote.Study_Index, // owned; mirrored into `tree`
 	// total is how many frames the study holds, fetched how many arrived.

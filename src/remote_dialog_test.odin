@@ -1,0 +1,307 @@
+package nautilus
+
+// Integration tests for the Ctrl+T dialog's link field and its load flow.
+// They drive the real view *and* the real `update`, so the whole round trip
+// the user exercises is covered: a keystroke reaching the field, the caret
+// surviving the frame boundary, Backspace/Delete acting where the caret sits,
+// the keyboard being taken from the previous owner, and the load flow.
+
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import rl "../vendor/skald"
+import remote "remote"
+
+// Remote_Dialog_Fixture is a headless Skald context: the view tree is only
+// constructed, never rendered, so no Vulkan device is needed.
+Remote_Dialog_Fixture :: struct {
+	th:    rl.Theme,
+	ws:    rl.Widget_Store,
+	input: rl.Input,
+	msgs:  [dynamic]Msg,
+	ctx:   rl.Ctx(Msg),
+	state: App_State,
+}
+
+remote_dialog_fixture_init :: proc(f: ^Remote_Dialog_Fixture) {
+	f.th = rl.theme_dark()
+	rl.widget_store_init(&f.ws)
+	f.msgs = make([dynamic]Msg, 0, 8)
+	f.ctx = rl.Ctx(Msg){theme = &f.th, input = &f.input, msgs = &f.msgs, widgets = &f.ws}
+	rl.widget_store_frame_reset(&f.ws)
+}
+
+remote_dialog_fixture_destroy :: proc(f: ^Remote_Dialog_Fixture) {
+	rl.widget_store_destroy(&f.ws)
+	delete(f.msgs)
+	if f.state.remote.dialog.link != "" do delete(f.state.remote.dialog.link)
+	if f.state.remote.dialog.err != "" do delete(f.state.remote.dialog.err)
+}
+
+// remote_dialog_field_id is the id Skald stores the field under. Explicit ids
+// are normalized into the high half by `widget_resolve_id`, so the raw
+// constant addresses no slot.
+remote_dialog_field_id :: proc() -> rl.Widget_ID {
+	return REMOTE_FIELD_ID | rl.WIDGET_ID_EXPLICIT_BIT
+}
+
+// remote_dialog_pump_msgs runs the view's Msgs through the real update, the
+// way the run loop does after every frame.
+@(private)
+remote_dialog_pump_msgs :: proc(f: ^Remote_Dialog_Fixture) {
+	sync.lock(&update_calling_tests)
+	defer sync.unlock(&update_calling_tests)
+	for len(f.msgs) > 0 {
+		batch := make([dynamic]Msg, context.temp_allocator)
+		append(&batch, ..f.msgs[:])
+		clear(&f.msgs)
+		for m in batch {
+			f.state, _ = update(f.state, m)
+		}
+	}
+}
+
+// remote_dialog_build_frame advances one frame, rebuilds the dialog and
+// applies the resulting Msgs, so each call is one full frame of the loop.
+@(private)
+remote_dialog_build_frame :: proc(f: ^Remote_Dialog_Fixture) {
+	rl.widget_store_frame_reset(&f.ws)
+	remote_dialog_view(&f.ctx, &f.state,
+		Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear})
+	remote_dialog_pump_msgs(f)
+}
+
+// remote_dialog_caret is the caret the field will act from next frame.
+@(private)
+remote_dialog_caret :: proc(f: ^Remote_Dialog_Fixture) -> int {
+	return f.ws.states[remote_dialog_field_id()].cursor_pos
+}
+
+// ---------------------------------------------------------------------------
+// Widget-id hygiene.
+//
+// Skald keys every stateful widget by Widget_ID and resets a slot when the
+// kind stored there no longer matches the caller's. Two surfaces sharing an
+// id therefore don't just fight over clicks — the later builder's state is
+// wiped every frame. This is what broke the link field: the toolbar's
+// 0x7B00/0x7B01 buttons overwrote the field's slot with a Click_Zone, so its
+// `cursor_pos` was zeroed each frame and every keystroke inserted at 0.
+
+@(test)
+remote_dialog_ids_do_not_collide_with_the_toolbar :: proc(t: ^testing.T) {
+	ids := []rl.Widget_ID{REMOTE_DIALOG_ID, REMOTE_FIELD_ID,
+		REMOTE_CLEAR_ID, REMOTE_LOAD_ID}
+
+	for id, i in ids {
+		testing.expectf(t, id & rl.WIDGET_ID_EXPLICIT_BIT == 0,
+			"id 0x%X must be a raw constant, not a resolved id", u64(id))
+		for j in i + 1 ..< len(ids) {
+			testing.expectf(t, id != ids[j],
+				"dialog ids 0x%X and 0x%X are the same slot", u64(id), u64(ids[j]))
+		}
+		// The toolbar owns TB_ID_BASE..+15; a dialog id inside that block is
+		// the collision that ate the caret.
+		testing.expectf(t, u64(id) < TB_ID_BASE || u64(id) >= TB_ID_BASE + 16,
+			"dialog id 0x%X sits in the toolbar's 0x%X..0x%X block",
+			u64(id), TB_ID_BASE, TB_ID_BASE + 15)
+	}
+}
+
+@(test)
+remote_dialog_typing_reaches_the_field :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	f.state.remote.dialog.open = true
+	f.input.text = "http://host/path?studyUid=1"
+	remote_dialog_build_frame(&f)
+
+	// The typed bytes must reach app state. `on_link` hands over a
+	// frame-arena string, so update has to own a copy; storing the slice
+	// itself left `dialog.link` pointing at freed memory and Load then sent
+	// an empty link.
+	testing.expect_value(t, f.state.remote.dialog.link, f.input.text)
+
+	// The field is a real `text_input`, so it asks Skald to switch SDL text
+	// input on. Without that request SDL never emits SDL_EVENT_TEXT_INPUT:
+	// `input.text` stays empty and the field cannot be typed into at all.
+	testing.expectf(t, f.ctx.widgets.wants_text_input,
+		"the open link field must request SDL text input")
+}
+
+@(test)
+remote_dialog_closed_keeps_text_input_off :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	remote_dialog_build_frame(&f) // dialog closed
+
+	testing.expectf(t, !f.ctx.widgets.wants_text_input,
+		"a closed dialog must not keep SDL text input on")
+}
+
+@(test)
+remote_dialog_takes_the_keyboard_from_the_previous_owner :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	// A tag-search field was focused when Ctrl+T was pressed.
+	previous := rl.hash_id("tag-search")
+	f.ws.focused_id = previous
+
+	f.state.remote.dialog.open = true
+	remote_dialog_build_frame(&f)
+
+	testing.expectf(t, f.ws.focused_id == remote_dialog_field_id(),
+		"the dialog's field must own the keyboard")
+	testing.expectf(t, f.ws.focus_return_id == previous,
+		"the previous owner must be remembered for the close transition")
+}
+
+@(test)
+remote_dialog_field_edits_across_frames :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	f.state.remote.dialog.open = true
+
+	// Frame 1: type. The caret sits at the end.
+	f.input = rl.Input{text = "abc"}
+	remote_dialog_build_frame(&f)
+	testing.expect_value(t, f.state.remote.dialog.link, "abc")
+	testing.expect_value(t, remote_dialog_caret(&f), 3)
+
+	// Frame 2: left arrow. The next frame must act from the moved caret —
+	// the widget this replaced clamped the caret back to 0 every frame, so
+	// arrows snapped to the front and Backspace had nothing to delete.
+	f.input = rl.Input{keys_pressed = {.Left}}
+	remote_dialog_build_frame(&f)
+	testing.expect_value(t, remote_dialog_caret(&f), 2)
+
+	// Frame 3: Backspace deletes at the caret, not at the end.
+	f.input = rl.Input{keys_pressed = {.Backspace}}
+	remote_dialog_build_frame(&f)
+	testing.expect_value(t, f.state.remote.dialog.link, "ac")
+	testing.expect_value(t, remote_dialog_caret(&f), 1)
+
+	// Frame 4: Delete removes forward. This is the reported "cannot delete".
+	f.input = rl.Input{keys_pressed = {.Delete}}
+	remote_dialog_build_frame(&f)
+	testing.expect_value(t, f.state.remote.dialog.link, "a")
+}
+
+@(test)
+remote_dialog_typing_does_not_drive_the_viewer :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	f.state.remote.dialog.open = true
+	remote_dialog_build_frame(&f) // field is focused from here on
+
+	// The app-level shortcut layer must stay out of the way while the field
+	// owns the keyboard: otherwise typing "h" flips the image and Delete
+	// erases under the cursor instead of editing the link.
+	app_typing = rl.is_typing(&f.ctx)
+	app_dialog_open = f.state.remote.dialog.open
+	defer {
+		app_typing = false
+		app_dialog_open = false
+	}
+	testing.expectf(t, app_typing, "a focused link field is typing")
+	for k in ([]rl.Key{.H, .Space, .Delete, .Left, .Right, .R}) {
+		testing.expect_value(t,
+			handle_key(rl.Key_Event{key = k, pressed = true}).kind,
+			Msg_Kind.Noop)
+	}
+}
+
+@(test)
+remote_load_without_a_link_explains_itself :: proc(t: ^testing.T) {
+	s: App_State
+	remote_begin_load(&s)
+	testing.expectf(t, !s.remote.dialog.busy, "an empty link must not start a load")
+	testing.expectf(t, s.remote.loading == nil, "an empty link must open no session")
+	testing.expectf(t, s.remote.dialog.err != "", "the dialog must say what is missing")
+}
+
+@(test)
+remote_load_rejects_a_broken_link_without_networking :: proc(t: ^testing.T) {
+	s: App_State
+	s.remote.dialog.link = strings.clone("https://host/?studyUid=1")
+	defer delete(s.remote.dialog.link)
+	remote_begin_load(&s)
+	testing.expectf(t, !s.remote.dialog.busy, "a rejected link must not stay busy")
+	testing.expectf(t, s.remote.loading == nil, "a rejected link must open no session")
+	testing.expectf(t, s.remote.dialog.err != "", "the dialog must explain the bad link")
+}
+
+@(test)
+remote_index_failure_ends_the_busy_state :: proc(t: ^testing.T) {
+	// A session whose index already failed, without a socket: exactly the
+	// state the pump sees one frame after the server answers 401.
+	h := new(remote.Session)
+	h.index_done = true
+	h.index_failed = true
+	h.index_err = "token 已过期"
+
+	s: App_State
+	s.remote.loading = h
+	s.remote.dialog.open = true
+	s.remote.dialog.busy = true
+	s.remote.dialog.status = "正在读取索引…"
+
+	testing.expectf(t, remote_needs_poll(s), "a loading session needs polling")
+
+	remote_pump(&s)
+	defer if s.remote.dialog.err != "" do delete(s.remote.dialog.err)
+
+	testing.expectf(t, !s.remote.dialog.busy, "a failed index must clear the busy flag")
+	testing.expectf(t, s.remote.loading == nil, "a failed index must close the session")
+	testing.expectf(t, strings.contains(s.remote.dialog.err, "token"),
+		"the dialog must show the server's reason")
+}
+
+@(test)
+remote_index_ready_installs_the_sidebar :: proc(t: ^testing.T) {
+	study := new(remote.Study_Index)
+	// free_study owns every string, so the fake index must own its bytes.
+	study.patient_name = strings.clone("患者")
+	study.study_desc = strings.clone("胸部 CT")
+	study.study_uid = strings.clone("1.2.3")
+	study.series = make([]remote.Remote_Series, 0)
+
+	h := new(remote.Session)
+	h.index_done = true
+	h.study = study
+
+	s: App_State
+	s.remote.loading = h
+	s.remote.dialog.open = true
+	s.remote.dialog.busy = true
+	s.remote.dialog.status = "正在读取索引…"
+
+	remote_pump(&s)
+	defer {
+		remote_close_all(&s)
+		if s.status_text != "" do delete(s.status_text)
+		if s.has_tree {
+			sidebar_destroy_rows(s.rows)
+			study_tree_destroy(&s.tree)
+		}
+	}
+
+	testing.expectf(t, s.remote.session == h, "the loading session must be promoted")
+	testing.expectf(t, s.remote.loading == nil, "the loading slot must be cleared")
+	testing.expectf(t, s.remote.index == study, "the index must be adopted")
+	testing.expectf(t, s.has_tree, "the sidebar tree must be built")
+	testing.expectf(t, !s.remote.dialog.busy, "a ready index ends the busy state")
+	testing.expectf(t, !s.remote.dialog.open,
+		"a ready index closes the dialog (spec §4)")
+	testing.expectf(t, !remote_needs_poll(s),
+		"a study with no series left to fetch needs no polling")
+}

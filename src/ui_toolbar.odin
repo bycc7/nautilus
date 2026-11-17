@@ -10,6 +10,11 @@ import rl "../vendor/skald"
 // Toolbar button ids are explicit: auto-derived ids depend on builder
 // call order and can collide with other widgets (the canvas resolves one
 // per panel), and a collision makes the z-aware hit test drop the click.
+//
+// This range (0x7B00..0x7B0F) belongs to the toolbar alone. Another surface
+// reusing it doesn't just lose clicks — Skald resets the state of whichever
+// widget's kind no longer matches, so a colliding text field had its caret
+// zeroed every frame.
 TB_ID_BASE :: 0x7B00
 
 @(private)

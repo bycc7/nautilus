@@ -375,6 +375,15 @@ session_prefetch :: proc(h: ^Session, series_uid, visible_uid: string) -> int {
 	return n
 }
 
+// session_pending reports whether the session still has work that only a
+// `session_poll` call can advance: the index request in flight, a connection
+// mid-transfer, queued frames, or finished results waiting to be picked up.
+// The UI polls once per frame while this is true and can idle otherwise.
+session_pending :: proc(h: ^Session) -> bool {
+	if h == nil || h.closed do return false
+	return !h.index_done || h.conn.active || len(h.queue) > 0 || len(h.ready) > 0
+}
+
 // session_wait spins the state machine until an event or the timeout.
 // Used by tests and the CLI; the UI calls `session_poll` instead.
 session_wait :: proc(h: ^Session, timeout_ms: int) -> Event {

@@ -208,3 +208,27 @@ session_close_is_safe_and_silences_events :: proc(t: ^testing.T) {
 	testing.expect_value(t, ev.kind, Event_Kind.None)
 	time.sleep(80 * time.Millisecond)
 }
+
+@(test)
+session_pending_tracks_work_left :: proc(t: ^testing.T) {
+	// The UI polls while this is true. A session with its index still in
+	// flight, an active connection, queued frames, or results waiting to be
+	// picked up must all keep the pump alive; an idle one must let it stop.
+	h: Session
+	testing.expect(t, session_pending(&h))
+
+	h.index_done = true
+	testing.expectf(t, !session_pending(&h), "a finished, idle session needs no poll")
+
+	h.queue = make([dynamic]Fetch_Job)
+	append(&h.queue, Fetch_Job{series_uid = "S", image_uid = "I"})
+	testing.expect(t, session_pending(&h))
+	clear(&h.queue)
+
+	h.ready = make([dynamic]Fetch_Result)
+	append(&h.ready, Fetch_Result{series_uid = "S", image_uid = "I", err = .Recv})
+	testing.expect(t, session_pending(&h))
+	clear(&h.ready)
+
+	testing.expectf(t, !session_pending(nil), "nil is idle")
+}

@@ -20,7 +20,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	// kind while building, which happens after this assignment.
 	app_typing          = rl.is_typing(ctx)
 	app_dialog_open     = s.remote.dialog.open
-	app_dialog_has_link = (remote_link_live if remote_link_live_valid else s.remote.dialog.link) != ""
+	app_dialog_has_link = s.remote.dialog.link != ""
 
 	// While the modal is up only the dialog may see input. Skald stamps the
 	// modal rect during RENDER, so widgets built earlier in this frame
@@ -111,6 +111,15 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		rl.send(ctx, Msg{kind = .Pool_Drained})
 	}
 
+	// The remote transport only moves when `update` runs, and its non-blocking
+	// socket produces no Msg of its own. Wake update while there is work
+	// left — an index in flight, queued frames, or bytes still to step — or
+	// the dialog's Load and the frame stream both stall after the first
+	// event (the app repaints every frame, so this is one cheap poll/frame).
+	if remote_needs_poll(s) {
+		rl.send(ctx, Msg{kind = .Remote_Poll})
+	}
+
 	// Pointer drags are the same story: the painter records what the
 	// gesture did into `pending_delta`, but a drag produces no Msg of its
 	// own, and `update` is the only place that folds the delta into real
@@ -170,12 +179,6 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 
 	toolbar_state := s // params are not addressable; topbar wants a pointer
 
-	on_link :: proc(v: string) -> Msg {
-		remote_link_live_set(v)
-		remote_queue_link(v)
-		return Msg{kind = .Remote_Link}
-	}
-
 	// The remote dialog is the root stack's last child: `dialog` renders as a
 	// modal overlay, and wrapping the whole layout in another column
 	// collapsed it (the outer column has no fill rule to inherit).
@@ -188,7 +191,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		top,
 		mid,
 		bot,
-		remote_dialog_view(ctx, &toolbar_state, on_link,
+		remote_dialog_view(ctx, &toolbar_state,
 			Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear}),
 		width = 0,
 		height = 0,
@@ -333,6 +336,11 @@ start_path: string
 handle_key :: proc(ev: rl.Key_Event) -> Msg {
 	if !ev.pressed do return Msg{kind = .Noop}
 	if app_dialog_open {
+		// Ctrl+T toggles the modal shut: the same chord that opened it
+		// dismisses it (spec §4), without touching a loaded study.
+		if ev.key == .T && .Ctrl in ev.mods {
+			return Msg{kind = .Remote_Close}
+		}
 		if kind, ok := dialog_shortcut(ev.key, app_dialog_has_link); ok {
 			return Msg{kind = kind}
 		}
