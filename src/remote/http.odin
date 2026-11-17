@@ -58,15 +58,18 @@ parse_response :: proc(raw: []u8) -> (res: Http_Response, err: Http_Error) {
 	if !ok do return {}, .Bad_Status_Line
 	res.status = code
 
-	// Headers.
+	// Headers. The caller owns them on success; on failure we free them
+	// here, once — the earlier `defer` plus per-branch deletes double-freed.
 	headers: [dynamic][2]string
-	defer if err != .None do delete(headers)
 	if line_end >= 0 {
 		header_block := head[line_end + 1:]
 		for line in strings.split_iterator(&header_block, "\r\n") {
 			if line == "" do continue
 			colon := strings.index_byte(line, ':')
-			if colon <= 0 do return {}, .Bad_Headers
+			if colon <= 0 {
+				delete(headers)
+				return {}, .Bad_Headers
+			}
 			name := strings.trim_space(line[:colon])
 			val := strings.trim_space(line[colon + 1:])
 			append(&headers, [2]string{strings.to_lower(name, context.temp_allocator), val})
@@ -169,8 +172,7 @@ http_get :: proc(host, path: string, headers: []Header,
 
 	// Per-receive timeout: without it a stalled server parks a fetch
 	// thread forever. Windows/posix both accept a Duration here.
-	timeout_ms := i64(time.duration_milliseconds(timeout))
-	_ = net.set_option(sock, .Receive_Timeout, timeout_ms)
+	_ = net.set_option(sock, .Receive_Timeout, timeout)
 
 	// Request.
 	sb := strings.builder_make(context.temp_allocator)
