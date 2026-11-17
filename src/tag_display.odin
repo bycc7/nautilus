@@ -137,32 +137,14 @@ Tag_Columns :: struct {
 	value:   f32,
 }
 
-// tag_column_widths resolves the four column widths for a given panel
-// width. Header and rows both call this, so they cannot disagree.
-tag_column_widths :: proc(width: f32, scrollbar: bool) -> Tag_Columns {
-	usable := width - scl(INSPECTOR_INSET_X) - 3 * scl(TAG_CELL_GAP)
-	if scrollbar do usable -= TAG_SCROLLBAR_GUTTER
-	if usable < 0 do usable = 0
-	total := f32(TAG_COL_W + VR_COL_W + KEYWORD_COL_W + VALUE_COL_W)
-	tag := usable * f32(TAG_COL_W) / total
-	vr := usable * f32(VR_COL_W) / total
-	keyword := usable * f32(KEYWORD_COL_W) / total
-	value := usable * f32(VALUE_COL_W) / total
-
-	// Floors keep the tag string and the two-letter VR legible in a narrow
-	// panel; the excess comes out of VALUE, which ellipsises gracefully.
-	tag_min := scl(62)
-	vr_min := scl(22)
-	if tag < tag_min {
-		value -= tag_min - tag
-		tag = tag_min
-	}
-	if vr < vr_min {
-		value -= vr_min - vr
-		vr = vr_min
-	}
-	if value < 0 do value = 0
-	return Tag_Columns{tag = tag, vr = vr, keyword = keyword, value = value}
+// tag_column_spec returns the flex weights and floors the header and the
+// rows BOTH lay their columns out with. Flex distributes the parent's real
+// width — whatever the UI scale, whatever padding sits around the list — so
+// the two cannot drift apart the way absolutely-computed widths did.
+tag_column_spec :: proc() -> (w: Tag_Columns, mins: Tag_Columns) {
+	return Tag_Columns{tag = TAG_COL_W, vr = VR_COL_W,
+			keyword = KEYWORD_COL_W, value = VALUE_COL_W},
+		Tag_Columns{tag = scl(62), vr = scl(22)}
 }
 
 // ---------------------------------------------------------------------------

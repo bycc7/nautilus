@@ -330,7 +330,15 @@ inspector_width_of :: proc(s: App_State) -> f32 {
 // the panel's LEFT edge, so moving the pointer left (dx < 0) widens it.
 // Clamped hard at both ends.
 inspector_width_for_drag :: proc(start_w: f32, dx: f32) -> f32 {
-	return clamp(start_w - dx, MIN_INSPECTOR_W, MAX_INSPECTOR_W)
+	return inspector_width_for_drag_scaled(start_w, dx, ui_scale)
+}
+
+// inspector_width_for_drag_scaled converts the pointer delta (scaled
+// screen px) into the panel's unscaled units before applying it, so the
+// divider tracks the cursor 1:1 instead of running ahead by the scale.
+inspector_width_for_drag_scaled :: proc(start_w, dx, scale: f32) -> f32 {
+	s := scale > 0 ? scale : 1
+	return clamp(start_w - dx / s, MIN_INSPECTOR_W, MAX_INSPECTOR_W)
 }
 
 // Inspector_Drag is the divider gesture, written by the painter and
@@ -478,7 +486,6 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 		has_diag = s.inspector.has_diag,
 		query = s.inspector.query,
 		selected = s.inspector.selected_row,
-		panel_w = s.inspector_w,
 		visible = visible_filtered(s.inspector.rows, s.inspector.filtered, s.inspector.expanded[:]),
 		expanded = s.inspector.expanded[:],
 	}
@@ -528,29 +535,22 @@ inspector :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 			)
 		}
 
-		// Header and rows must share ONE column solution. The list sits
-		// inside a scroll view that reserves a gutter for its scrollbar, so
-		// the header has to reserve it too — otherwise the same weights
-		// split different totals and every column drifts, more so the wider
-		// the panel gets.
-		scrollbar_will_show := f32(len(snap.visible)) * scl(24) > scl(300)
-		cols := tag_column_widths(snap.panel_w, scrollbar_will_show)
-		// Header cells are built EXACTLY like row cells: a bare column with a
-		// fixed width. Wrapping them in flex(1, ...) let the flex parent
-		// re-split the width, so KEYWORD and VALUE drifted right of the data
-		// they label.
-		// Header labels are short; they must read whole. Width comes from the
-		// same solution as the rows so the columns still line up.
-		hcell :: proc(t: ^rl.Theme, label: string, w: f32) -> rl.View {
+		// Header and rows share ONE spec: flex weights + floors. The rows
+		// live inside the scroll view, which reserves a scrollbar gutter, so
+		// the header carries the same spacer — after it, both distribute the
+		// identical width and the columns cannot drift.
+		spec, mins := tag_column_spec()
+		hcell :: proc(t: ^rl.Theme, label: string) -> rl.View {
 			return rl.col(rl.text(label, t.color.fg_muted, t.font.size_xs),
-				width = w, height = 0)
+				width = 0, height = 0, cross_align = .Stretch)
 		}
 		header := rl.row(
 			rl.spacer(scl(INSPECTOR_INSET_X)),
-			hcell(th, "TAG", cols.tag),
-			hcell(th, "VR", cols.vr),
-			hcell(th, "KEYWORD", cols.keyword),
-			hcell(th, "VALUE", cols.value),
+			rl.flex(spec.tag, hcell(th, "TAG"), mins.tag),
+			rl.flex(spec.vr, hcell(th, "VR"), mins.vr),
+			rl.flex(spec.keyword, hcell(th, "KEYWORD")),
+			rl.flex(spec.value, hcell(th, "VALUE")),
+			rl.spacer(TAG_SCROLLBAR_GUTTER),
 			width = 0,
 			height = scl(22),
 			spacing = scl(TAG_CELL_GAP),
@@ -840,9 +840,6 @@ Inspector_Snapshot :: struct {
 	has_diag: bool,
 	query:    string,
 	selected: int,
-	// panel_w is the inspector's live width, so the header can resolve the
-	// same column layout the rows use.
-	panel_w: f32,
 	// visible is the flattened list the virtual list renders: filtered rows
 	// with the children of expanded sequences inlined.
 	visible: []Tag_Vis_Row,
@@ -885,15 +882,20 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 	// against the width the parent ASSIGNS, so the column must be .Stretch
 	// and max_width must stay 0.
 	cell :: proc(t: ^rl.Theme, label: string, color: rl.Color, w: f32) -> rl.View {
+		// `w` is unused now: the enclosing flex slot sets the width. The
+		// col is .Stretch so the text is laid out at that width and the
+		// ellipsis has something to bite on.
+		_ = w
 		return rl.col(
 			rl.text(label, color, t.font.size_xs, 0, 0, .Ellipsis),
-			width = w, height = scl(24), cross_align = .Stretch,
+			width = 0, height = 0, cross_align = .Stretch,
 		)
 	}
-	// Same column solution as the header, with the gutter the scroll view
-	// actually takes. Indentation for sequence children shifts the tag cell
-	// only, so the other columns stay aligned down the whole table.
-	cols := tag_column_widths(st.panel_w, true)
+	// Same spec as the header. Flex assigns each cell its slot width, so
+	// the ellipsis finally has a real width to elide against — a declared
+	// col width never constrained the text, which is why keywords ran over
+	// the value column.
+	spec, mins := tag_column_spec()
 	indent := scl(14) * f32(r.depth)
 
 	// The VR column carries meaning through colour: numeric, text, binary,
@@ -923,15 +925,18 @@ inspector_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Inspector_Snapshot, i: int) -
 
 	row := rl.row(
 		rl.spacer(scl(INSPECTOR_INSET_X)),
-		rl.col(
+		rl.flex(spec.tag, rl.col(
 			rl.row(rl.spacer(indent), lead, rl.spacer(scl(4)),
 				cell(th, fmt.tprintf("%04X,%04X", u16(r.tag >> 16),
 					u16(r.tag & 0xFFFF)), th.color.primary, 0),
 				width = 0, height = 0, cross_align = .Center),
-			width = cols.tag, height = 0),
-		rl.col(cell(th, r.vr, vr_color, 0), width = cols.vr, height = 0),
-		rl.col(cell(th, r.keyword, th.color.fg_muted, 0), width = cols.keyword, height = 0),
-		rl.col(cell(th, value_text, value_color, 0), width = cols.value, height = 0),
+			width = 0, height = 0, cross_align = .Stretch), mins.tag),
+		rl.flex(spec.vr, rl.col(cell(th, r.vr, vr_color, 0),
+			width = 0, height = 0, cross_align = .Stretch), mins.vr),
+		rl.flex(spec.keyword, rl.col(cell(th, r.keyword, th.color.fg_muted, 0),
+			width = 0, height = 0, cross_align = .Stretch)),
+		rl.flex(spec.value, rl.col(cell(th, value_text, value_color, 0),
+			width = 0, height = 0, cross_align = .Stretch)),
 		width = 0,
 		height = scl(24),
 		spacing = scl(TAG_CELL_GAP),

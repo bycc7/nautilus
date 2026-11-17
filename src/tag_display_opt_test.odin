@@ -103,3 +103,43 @@ vr_tone_groups_vrs_by_meaning :: proc(t: ^testing.T) {
 	testing.expect_value(t, vr_tone(.UN), Vr_Tone.Binary)
 	testing.expect_value(t, vr_tone(.SQ), Vr_Tone.Sequence)
 }
+
+// ---------------------------------------------------------------------------
+// The column spec both the header and the rows lay out with. Absolute
+// widths computed from `inspector_w` drifted from the real layout width
+// (scaled panel vs unscaled number, scrollbar gutter, body padding), and
+// cells with a declared width never constrained their text — keyword text
+// ran straight over the value column. Flex weights distribute the parent's
+// ACTUAL width, so there is nothing left to drift.
+
+@(test)
+tag_column_spec_is_sane :: proc(t: ^testing.T) {
+	w, mins := tag_column_spec()
+
+	testing.expect(t, w.tag > 0 && w.vr > 0 && w.keyword > 0 && w.value > 0)
+	// VR is a two-letter code and the tag string is fixed-width hex: both
+	// need floors so a narrow panel cannot crush them to nothing.
+	testing.expect(t, mins.tag >= scl(62))
+	testing.expect(t, mins.vr >= scl(22))
+	// The two flexible columns have no floor: they ellipsize instead.
+	testing.expect_value(t, mins.keyword, 0.0)
+	testing.expect_value(t, mins.value, 0.0)
+	// VALUE carries the long strings, so it must outweigh KEYWORD.
+	testing.expect(t, w.value > w.keyword)
+}
+
+@(test)
+divider_drag_works_in_scaled_pixels :: proc(t: ^testing.T) {
+	// The drag delta arrives in scaled screen pixels; the stored width is
+	// in unscaled units. Dividing by the scale keeps the divider under the
+	// cursor instead of running 1.2x ahead of it.
+	testing.expect_value(t,
+		inspector_width_for_drag_scaled(300, -120, 1.2), 400.0)
+	testing.expect_value(t,
+		inspector_width_for_drag_scaled(300, 120, 1.2), 200.0)
+	// Clamping still applies on both ends.
+	testing.expect_value(t,
+		inspector_width_for_drag_scaled(540, -240, 1.2), 560.0)
+	testing.expect_value(t,
+		inspector_width_for_drag_scaled(240, 240, 1.2), 200.0)
+}

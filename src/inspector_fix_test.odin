@@ -33,44 +33,6 @@ numeric_kind_covers_the_polymorphic_vrs :: proc(t: ^testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Issue 1: the header row and the list rows must share one column layout.
-// The list sits inside a scroll view that reserves a scrollbar gutter, so
-// the header needs the same reservation or the columns drift apart.
-
-@(test)
-header_reserves_the_scrollbar_gutter :: proc(t: ^testing.T) {
-	// With no scrollbar the columns share the full usable width.
-	w_full := tag_column_widths(400, false)
-	usable := 400 - scl(INSPECTOR_INSET_X) - 3 * scl(TAG_CELL_GAP)
-	sum := w_full.tag + w_full.vr + w_full.keyword + w_full.value
-	testing.expect(t, abs(sum - usable) < 0.01)
-	// With one, every column shrinks: the usable width loses the gutter.
-	w_bar := tag_column_widths(400, true)
-	sum_bar := w_bar.tag + w_bar.vr + w_bar.keyword + w_bar.value
-	testing.expect(t, abs(sum_bar - (usable - TAG_SCROLLBAR_GUTTER)) < 0.01)
-	testing.expect(t, w_bar.value < w_full.value)
-}
-
-@(test)
-header_and_rows_agree_at_any_width :: proc(t: ^testing.T) {
-	// Both sides derive from the same helper, so this is the invariant the
-	// bug violated: whatever the panel width, the numbers match.
-	for width in ([]f32{240, 320, 400, 640, 900}) {
-		for bar in ([]bool{false, true}) {
-			h := tag_column_widths(width, bar)
-			r := tag_column_widths(width, bar)
-			testing.expect_value(t, h.tag, r.tag)
-			testing.expect_value(t, h.keyword, r.keyword)
-			testing.expect_value(t, h.value, r.value)
-			// Columns plus gaps plus the inset add back up to the width.
-			sum := INSPECTOR_INSET_X + h.tag + h.vr + h.keyword + h.value + 3 * TAG_CELL_GAP
-			if bar do sum += TAG_SCROLLBAR_GUTTER
-			testing.expect(t, abs(sum - width) < 0.01)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Issue 2: a <sequence> row must be expandable to show its items' elements.
 
 @(test)
@@ -129,21 +91,4 @@ visible_filtered_keeps_children_under_their_parent :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(vis4), 2)
 	testing.expect_value(t, vis4[0].row, 0)
 	testing.expect_value(t, vis4[1].row, 2)
-}
-
-// The header must track the panel width: every width produces columns that
-// add back up to the usable area, so no column can silently drift.
-@(test)
-columns_fill_the_panel_at_every_width :: proc(t: ^testing.T) {
-	for w in ([]f32{200, 260, 340, 480, 720, 1200}) {
-		for bar in ([]bool{false, true}) {
-			c := tag_column_widths(w, bar)
-			testing.expect(t, c.tag > 0 && c.vr > 0 && c.keyword > 0 && c.value > 0)
-			sum := c.tag + c.vr + c.keyword + c.value
-			usable := w - scl(INSPECTOR_INSET_X) - 3 * scl(TAG_CELL_GAP)
-			if bar do usable -= TAG_SCROLLBAR_GUTTER
-			testing.expectf(t, abs(sum - usable) < 0.01,
-				"width %.0f bar=%v: columns sum %.2f, usable %.2f", w, bar, sum, usable)
-		}
-	}
 }
