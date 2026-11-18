@@ -134,17 +134,30 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 	}
 	// Export progress and outcome share the status line: one dialog, one
 	// "what is happening now".
+	//
+	// `.Ellipsis` with max_width 0: a save path is routinely longer than the
+	// 520-px modal (the real one read
+	// "已保存 C:\Users\Bryce\Downloads\11现场缺陷_03_腰椎间盘（成人）_A9DF45199CE3.zip"),
+	// and an unwrapped text node draws its full width straight out over the
+	// image behind the dialog. Setting max_width instead would wrap the path
+	// into a paragraph, which is worse — this line must stay one line.
 	export_line := rl.spacer(0)
 	if s.export.active && s.export.label != "" {
-		export_line = rl.text(s.export.label, th.color.fg_muted, th.font.size_xs)
+		export_line = rl.text(s.export.label, th.color.fg_muted, th.font.size_xs,
+			0, 0, .Ellipsis)
 	} else if s.export.result != "" {
-		export_line = rl.text(s.export.result, th.color.success, th.font.size_xs)
+		export_line = rl.text(s.export.result, th.color.success, th.font.size_xs,
+			0, 0, .Ellipsis)
 	} else if s.export.err != "" {
-		export_line = rl.text(s.export.err, th.color.danger, th.font.size_xs)
+		export_line = rl.text(s.export.err, th.color.danger, th.font.size_xs,
+			0, 0, .Ellipsis)
 	}
+	// The same overflow applies to a link error ("无法连接服务器：…") and to
+	// the busy status, which quotes the server's own message.
 	err_line := rl.spacer(0)
 	if s.remote.dialog.err != "" {
-		err_line = rl.text(s.remote.dialog.err, th.color.danger, th.font.size_xs)
+		err_line = rl.text(s.remote.dialog.err, th.color.danger, th.font.size_xs,
+			0, 0, .Ellipsis)
 	}
 
 	body := rl.col(

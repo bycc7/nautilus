@@ -97,6 +97,12 @@ remote_install_index :: proc(s: ^App_State, study: ^remote.Study_Index) {
 	dlg.status = ""
 	dlg.open = false
 	set_status(s, fmt.aprintf("远端检查：%s · %d 帧", study.study_desc, s.remote.total))
+
+	// A 下载 pressed before the link was loaded queued itself here: the
+	// study and its session exist from this line on, which is the earliest
+	// moment an export can start. The dialog was closed above so the export
+	// reports through the status bar, not a modal the user already left.
+	export_pending_after_install(s)
 }
 
 // remote_queue_all enqueues every frame, with the first series' first frame

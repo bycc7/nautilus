@@ -76,13 +76,22 @@ export_start :: proc(s: ^App_State) -> bool {
 	job.total = total
 	job.index = idx
 	job.endpoint = s.remote.endpoint
+	// Everything `export_poll` later frees is allocated here, on the plain
+	// heap, with the allocator spelled out on both sides: the tracker reports
+	// a mismatched pair as a bad free (and a mismatched free faults outright
+	// outside the tracker).
 	if export_override_dir != "" {
-		job.target = strings.clone(export_override_dir)
+		job.target = strings.clone(export_override_dir, runtime.default_allocator())
 	} else {
-		job.target = export_target_dir()
+		job.target = export_target_dir(runtime.default_allocator())
 	}
-	job.root = export_folder_name(idx)
+	job.root = export_folder_name(idx, runtime.default_allocator())
 
+	// `folder` and `zip_path` are read (and freed) by the main thread in
+	// `export_poll`, so they must live on the main thread's heap. The worker
+	// fills them with `strings.clone(..., runtime.default_allocator())`
+	// through `export_run`, never with its own locking wrapper — freeing a
+	// pointer the default heap never issued was a reported bad free.
 	job.heap = locking_allocator(&job.heap_lock, runtime.default_allocator())
 	job.thread = thread.create(export_thread)
 	job.thread.data = job
@@ -145,18 +154,80 @@ export_poll :: proc(s: ^App_State) {
 		}
 	}
 
-	if job.err != "" do delete(job.err)
-	if job.folder != "" do delete(job.folder)
-	if job.zip_path != "" do delete(job.zip_path)
-	if job.target != "" do delete(job.target)
-	if job.root != "" do delete(job.root)
+	// These were allocated with the plain heap (the worker's `context.allocator`
+	// is a locking wrapper around it, and freeing through a different
+	// allocator than the one that allocated is what the tracker reports as a
+	// bad free). State the allocator explicitly on both sides.
+	if job.err != "" do delete(job.err, runtime.default_allocator())
+	if job.folder != "" do delete(job.folder, runtime.default_allocator())
+	if job.zip_path != "" do delete(job.zip_path, runtime.default_allocator())
+	if job.target != "" do delete(job.target, runtime.default_allocator())
+	if job.root != "" do delete(job.root, runtime.default_allocator())
 	free(job)
 	s.export_job = nil
 }
 
 // export_running keeps the run loop waking update while the worker is alive.
+// A pending download counts too: it is waiting on an index, and the loop has
+// to keep polling for that index to arrive.
 export_running :: proc(s: App_State) -> bool {
-	return s.export_job != nil
+	return s.export_job != nil || s.export_pending
+}
+
+// export_request is the 下载 button's whole meaning: export the study that is
+// already loaded, or — when the field holds a link that was never loaded —
+// load it first and export the moment the index installs.
+//
+// Returns a dialog-facing reason when it refuses, "" when it took the job.
+export_request :: proc(s: ^App_State) -> string {
+	if s.export_job != nil || s.export_pending || s.export.active {
+		return "正在下载，请等待当前导出完成"
+	}
+	if s.remote.index != nil && s.remote.session != nil {
+		if export_start(s) do return ""
+		return "没有可导出的检查"
+	}
+	// Nothing loaded: the button has to load the pasted link itself. That is
+	// the reported case — paste a link, press 下载, nothing happened.
+	if strings.trim_space(s.remote.dialog.link) == "" {
+		return "请先粘贴链接"
+	}
+	s.export_pending = true
+	remote_begin_load(s)
+	if s.remote.loading == nil {
+		// `remote_begin_load` reported the reason on the dialog already.
+		s.export_pending = false
+		return s.remote.dialog.err
+	}
+	s.export.label = fmt.aprintf("正在读取索引… 0/%d", s.export.total)
+	return ""
+}
+
+// status_bar_export_line is the bottom bar's export readout. The dialog closes
+// as soon as the index installs — exactly when the export begins — so the bar
+// is the only place progress can stay visible for a long download. Empty when
+// no export is running or just finished.
+status_bar_export_line :: proc(s: ^App_State) -> string {
+	if s.export.active && s.export.label != "" {
+		return s.export.label
+	}
+	if s.export.result != "" {
+		return s.export.result
+	}
+	if s.export.err != "" {
+		return s.export.err
+	}
+	return ""
+}
+
+// export_pending_after_install starts the queued export once the index is in.
+// Called from `remote_install_index`, which is the one moment both the study
+// and the session are known to exist.
+export_pending_after_install :: proc(s: ^App_State) {
+	if !s.export_pending do return
+	s.export_pending = false
+	if export_start(s) do return
+	set_status(s, "没有可导出的检查")
 }
 
 // --- naming -----------------------------------------------------------------
@@ -226,11 +297,11 @@ export_sanitize :: proc(s: string, allocator := context.allocator) -> string {
 // export_target_dir is the user's Downloads folder on every platform
 // (%USERPROFILE%\Downloads, ~/Downloads, XDG_DOWNLOAD_DIR), falling back to
 // the working directory when the OS cannot name one.
-export_target_dir :: proc() -> string {
-	if dir, err := os.user_downloads_dir(context.allocator); err == nil && dir != "" {
+export_target_dir :: proc(allocator := context.allocator) -> string {
+	if dir, err := os.user_downloads_dir(allocator); err == nil && dir != "" {
 		return dir
 	}
-	return strings.clone(".")
+	return strings.clone(".", allocator)
 }
 
 // --- worker -----------------------------------------------------------------
@@ -259,9 +330,13 @@ export_thread :: proc(t: ^thread.Thread) {
 // A failed instance is counted and skipped: one dead frame out of 300 must
 // not throw away the other 299, and the dialog reports the count.
 export_run :: proc(job: ^Export_Job) {
-	base, _ := filepath.join({job.target, job.root}, context.allocator)
-	job.folder = strings.clone(base)
-	zip_path := fmt.aprintf("%s.zip", base)
+	base, _ := filepath.join({job.target, job.root}, runtime.default_allocator())
+	// Main-thread heap, explicitly: `export_poll` frees these on the UI
+	// thread with the same allocator. The worker's `context.allocator` is a
+	// locking wrapper, and allocating through one allocator while freeing
+	// through another is what the tracker reports as a bad free.
+	job.folder = strings.clone(base, runtime.default_allocator())
+	zip_path := fmt.aprintf("%s.zip", base, allocator = runtime.default_allocator())
 	job.zip_path = zip_path
 
 	if err := os.make_directory_all(base); err != nil {
@@ -330,7 +405,9 @@ export_run :: proc(job: ^Export_Job) {
 export_finish :: proc(job: ^Export_Job, err: string) {
 	sync.lock(&job.lock)
 	job.finished = true
-	if err != "" do job.err = strings.clone(err)
+	// Main-thread heap: `export_poll` frees this on the UI thread, and a
+	// worker-heap pointer freed there is a bad free.
+	if err != "" do job.err = strings.clone(err, runtime.default_allocator())
 	sync.unlock(&job.lock)
 }
 

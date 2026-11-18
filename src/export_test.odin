@@ -27,7 +27,7 @@ export_test_wait :: proc(s: ^App_State, budget: int) -> int {
 	for i in 0 ..< budget {
 		ns, _ := update(s^, Msg{kind = .Remote_Poll})
 		s^ = ns
-		if s.export_job == nil && !s.export.active do return i + 1
+		if s.export_job == nil && !s.export.active && !s.export_pending do return i + 1
 		time.sleep(10 * time.Millisecond)
 	}
 	return budget
@@ -51,7 +51,14 @@ export_test_load :: proc(t: ^testing.T, s: ^App_State, pacs: ^Fake_Pacs) {
 @(test)
 export_writes_the_study_folder_and_a_zip :: proc(t: ^testing.T) {
 	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
-	pacs := fake_pacs_start(fake_pacs_index(3), dicom, 49501)
+	// Hold the exact index the server serves: the comparison below must not
+	// rebuild it (the fake re-serialises, and the parser's copy is freed with
+	// the study).
+	// Clone it: `fake_pacs_index` builds into the temp arena, which dies at
+	// the end of this statement's frame, and the comparison happens later.
+	served_index := strings.clone(fake_pacs_index(3))
+	defer delete(served_index)
+	pacs := fake_pacs_start(served_index, dicom, 49501)
 	defer fake_pacs_stop(pacs)
 
 	s := remote_e2e_state(16)
@@ -131,7 +138,9 @@ export_writes_the_study_folder_and_a_zip :: proc(t: ^testing.T) {
 	testing.expectf(t, rerr == nil, "studyIndex.json must exist: %v", rerr)
 	if rerr == nil {
 		defer delete(raw)
-		testing.expect_value(t, string(raw), fake_pacs_index(3))
+		testing.expectf(t, len(raw) == len(served_index),
+			"studyIndex.json is %d bytes, the served index is %d", len(raw), len(served_index))
+		testing.expect_value(t, string(raw), served_index)
 	}
 
 	// 3. The zip sits next to the folder and holds the same entries.

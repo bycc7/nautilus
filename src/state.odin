@@ -87,6 +87,11 @@ App_State :: struct {
 	// running worker (nil when idle).
 	export:     Export_State,
 	export_job: ^Export_Job,
+	// export_pending arms a download that must load its link first: the index
+	// installs a few frames later, and the pump starts the export the moment
+	// it does. Without it, pressing 下载 on a link that was never loaded did
+	// nothing at all.
+	export_pending: bool,
 	err:        string,
 	// last_dir is the directory of the most recent successful open; the
 	// file dialog starts there instead of the home directory, which

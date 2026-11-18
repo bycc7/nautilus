@@ -6,6 +6,7 @@ package nautilus
 // surviving the frame boundary, Backspace/Delete acting where the caret sits,
 // the keyboard being taken from the previous owner, and the load flow.
 
+import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -343,7 +344,9 @@ remote_dialog_click :: proc(f: ^Remote_Dialog_Fixture, raw_id: rl.Widget_ID) -> 
 	remote_dialog_view(&f.ctx, &f.state,
 		Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear})
 
-	out := make([]Msg, len(f.msgs), context.temp_allocator)
+	// Default heap: the callers free this with `delete(msgs)` outside the
+	// frame, where the temp arena is already gone.
+	out := make([]Msg, len(f.msgs))
 	copy(out, f.msgs[:])
 	clear(&f.msgs)
 	return out
@@ -385,4 +388,224 @@ remote_dialog_download_button_is_hidden_while_busy :: proc(t: ^testing.T) {
 		testing.expectf(t, m.kind != .Remote_Download,
 			"a busy dialog must not start a second export")
 	}
+}
+
+// ---------------------------------------------------------------------------
+// The status lines must not spill the dialog.
+//
+// A real export produced
+// "已保存 C:\Users\Bryce\Downloads\11现场缺陷_03_腰椎间盘（成人）_A9DF45199CE3.zip",
+// which ran past the modal's edge and out over the image behind it: the line
+// is one unwrapped `text` node, so it draws its full width no matter what the
+// column assigned it.
+
+// remote_dialog_find_text walks the built tree for the first text node whose
+// string starts with `prefix`.
+@(private)
+remote_dialog_find_text :: proc(v: rl.View, prefix: string) -> (rl.View_Text, bool) {
+	#partial switch n in v {
+	case rl.View_Text:
+		if strings.has_prefix(n.str, prefix) do return n, true
+	case rl.View_Stack:
+		for c in n.children {
+			if found, ok := remote_dialog_find_text(c, prefix); ok do return found, true
+		}
+	case rl.View_Dialog:
+		if n.child != nil {
+			if found, ok := remote_dialog_find_text(n.child^, prefix); ok do return found, true
+		}
+		if n.measure != nil {
+			if found, ok := remote_dialog_find_text(n.measure^, prefix); ok do return found, true
+		}
+	}
+	return {}, false
+}
+
+@(test)
+remote_dialog_result_line_elides_instead_of_spilling :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	f.state.remote.dialog.open = true
+	f.state.has_tree = true
+	// The path that was actually produced, long enough to overflow.
+	f.state.export.result = strings.clone(
+		`已保存 C:\Users\Bryce\Downloads\11现场缺陷_03_腰椎间盘（成人）_A9DF45199CE3.zip`)
+
+	rl.widget_store_frame_reset(&f.ws)
+	root := remote_dialog_view(&f.ctx, &f.state,
+		Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear})
+
+	line, ok := remote_dialog_find_text(root, "已保存")
+	testing.expectf(t, ok, "the export result must be rendered")
+	if !ok do return
+
+	// `.Ellipsis` elides only when the node is single-line (max_width 0) and
+	// the parent constrains the width. Setting max_width would wrap it into a
+	// multi-line paragraph instead, which is the bug `clipped_label` fixed.
+	testing.expectf(t, line.overflow == rl.Text_Overflow.Ellipsis,
+		"a long save path must elide, not spill (overflow=%v)", line.overflow)
+	testing.expectf(t, line.max_width == 0,
+		"max_width would wrap the path into a paragraph (max_width=%v)", line.max_width)
+}
+
+@(test)
+remote_dialog_export_progress_elides :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	f.state.remote.dialog.open = true
+	f.state.has_tree = true
+	f.state.export.active = true
+	f.state.export.label = strings.clone(
+		"正在下载 1180/1200（12 个失败，正在重试第 3 个实例，网络较慢请稍候）")
+
+	rl.widget_store_frame_reset(&f.ws)
+	root := remote_dialog_view(&f.ctx, &f.state,
+		Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear})
+
+	line, ok := remote_dialog_find_text(root, "正在下载")
+	testing.expectf(t, ok, "the export progress must be rendered")
+	if !ok do return
+	testing.expectf(t, line.overflow == rl.Text_Overflow.Ellipsis,
+		"progress text must elide (overflow=%v)", line.overflow)
+}
+
+// ---------------------------------------------------------------------------
+// The four things the export flow got wrong.
+//
+// Reported against a real hospital server: a link that was never loaded could
+// not be downloaded, the progress line vanished the moment the dialog closed,
+// 清空 left the "已保存 …" line behind, and a running export could still be
+// cleared.
+
+// download_dialog_state builds the state a finished export leaves behind.
+@(private)
+download_dialog_state :: proc(s: ^App_State, zip: string) {
+	s.export.folder = strings.clone("C:/Downloads/study")
+	s.export.zip_path = strings.clone(zip)
+	s.export.result = strings.clone(fmt.aprintf("已保存 %s", zip))
+}
+
+@(test)
+download_without_a_loaded_link_uses_the_typed_one :: proc(t: ^testing.T) {
+	// The report: paste a link, press 下载, nothing happens. The button must
+	// mean "load this link, then export it", not "export whatever is
+	// already open".
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	// A real localhost PACS: the point is that 下载 loads the pasted link,
+	// so the link has to be loadable.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(2), dicom, 49901)
+	defer fake_pacs_stop(pacs)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	testing.expectf(t, s.export_pending,
+		"下载 must queue the export and start the load for the pasted link")
+	testing.expectf(t, s.remote.loading != nil,
+		"the pasted link must start loading (err=%q busy=%v pending=%v)",
+		s.remote.dialog.err, s.remote.dialog.busy, s.export_pending)
+
+	// Pump the load to completion: the queued export must start by itself.
+	export_test_wait(&s, 600)
+	testing.expectf(t, s.has_tree, "the index must install")
+	testing.expectf(t, s.export_pending == false,
+		"the queued export must be released once the index installs")
+	testing.expectf(t, s.export_job != nil || s.export.result != "" || s.export.done > 0,
+		"the export must start after the load (done=%d err=%q)", s.export.done, s.export.err)
+}
+
+@(test)
+download_keeps_showing_progress_after_the_dialog_closes :: proc(t: ^testing.T) {
+	// The dialog closes when the index installs, which is exactly when the
+	// export begins — so the progress had nowhere to appear.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.export.active = true
+	s.export.done = 3
+	s.export.total = 40
+	s.export.label = strings.clone("正在下载 3/40")
+
+	line := status_bar_export_line(&s)
+	testing.expectf(t, strings.contains(line, "3/40"),
+		"the status bar must keep showing export progress: %q", line)
+}
+
+@(test)
+clear_removes_the_finished_export_line :: proc(t: ^testing.T) {
+	// The report: 清空 empties the field but "已保存 …" stays.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	download_dialog_state(&s, `C:\Users\Bryce\Downloads\study.zip`)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Clear})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	testing.expectf(t, s.export.result == "",
+		"清空 must clear the saved-path line too: %q", s.export.result)
+	testing.expectf(t, s.remote.dialog.link == "", "清空 must empty the field")
+}
+
+@(test)
+clear_is_refused_while_downloading :: proc(t: ^testing.T) {
+	// 清空 during an export would wipe the link that says which study is
+	// being written; the dialog must say so instead of obeying.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = strings.clone("http://host/path?studyUid=S")
+	s.export.active = true
+	s.export.label = strings.clone("正在下载 1/10")
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Clear})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	testing.expectf(t, s.remote.dialog.link != "",
+		"清空 must not empty the field during a download")
+	testing.expectf(t, strings.contains(s.remote.dialog.err, "下载"),
+		"the dialog must explain why 清空 was refused: %q", s.remote.dialog.err)
+}
+
+@(test)
+download_is_refused_while_exporting :: proc(t: ^testing.T) {
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.export.active = true
+	s.export.label = strings.clone("正在下载 1/10")
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	testing.expectf(t, s.export_pending == false,
+		"a second download must not queue another export")
+	testing.expectf(t, strings.contains(s.remote.dialog.err, "下载"),
+		"the dialog must explain the refusal: %q", s.remote.dialog.err)
 }

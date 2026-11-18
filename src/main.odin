@@ -242,6 +242,13 @@ status_bar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
 	if line := remote_status_line(snap); line != "" {
 		text = line
 	}
+	// An export outlives the dialog that started it: the dialog closes the
+	// moment the index installs, so without this the download had no visible
+	// progress anywhere. It takes the bar over because it is the one thing
+	// the user just asked for and may wait minutes on.
+	if line := status_bar_export_line(snap); line != "" {
+		text = line
+	}
 
 	// An armed tool is a mode: say so, or the next left drag silently
 	// measures instead of adjusting the window.

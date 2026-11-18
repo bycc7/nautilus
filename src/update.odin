@@ -575,9 +575,23 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		ns.remote.dialog.err = ""
 
 	case .Remote_Clear:
+		// A running export names its study through this link; wiping it
+		// mid-download leaves the dialog describing nothing. Refuse and say
+		// why instead of silently emptying the field.
+		if ns.export_job != nil || ns.export_pending || ns.export.active {
+			if ns.remote.dialog.err != "" do delete(ns.remote.dialog.err)
+			ns.remote.dialog.err = strings.clone("正在下载，请等待当前导出完成")
+			break
+		}
 		if ns.remote.dialog.link != "" do delete(ns.remote.dialog.link)
 		ns.remote.dialog.link = ""
 		ns.remote.dialog.err = ""
+		// The "已保存 …" line describes the previous export; clearing the
+		// dialog must take it with it (the reported leftover).
+		if ns.export.result != "" { delete(ns.export.result); ns.export.result = "" }
+		if ns.export.err != "" { delete(ns.export.err); ns.export.err = "" }
+		if ns.export.folder != "" { delete(ns.export.folder); ns.export.folder = "" }
+		if ns.export.zip_path != "" { delete(ns.export.zip_path); ns.export.zip_path = "" }
 
 	case .Remote_Load:
 		remote_begin_load(&ns)
@@ -587,12 +601,12 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		export_poll(&ns)
 
 	case .Remote_Download:
-		if export_start(&ns) {
-			set_status(&ns, "开始导出检查…")
-		} else if ns.export_job != nil {
-			set_status(&ns, "导出已在进行中")
-		} else {
-			set_status(&ns, "没有可导出的检查")
+		if reason := export_request(&ns); reason != "" {
+			if ns.remote.dialog.err != "" do delete(ns.remote.dialog.err)
+			ns.remote.dialog.err = strings.clone(reason)
+		} else if ns.export_pending {
+			ns.remote.dialog.status = "正在读取索引…"
+			ns.remote.dialog.busy = true
 		}
 
 	case .Handle_Drop:
