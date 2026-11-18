@@ -162,13 +162,21 @@ orient_rgba :: proc(
 	flip_h, flip_v: bool,
 	allocator := context.allocator,
 ) -> (out: []u8, ow: int, oh: int) {
-	if rotate == 0 && !flip_h && !flip_v {
-		return src, w, h
-	}
 	rotated := rotate == 1 || rotate == 3
 	ow = rotated ? h : w
 	oh = rotated ? w : h
-	out = make([]u8, len(src), allocator)
+	// The caller's buffer may be longer than the image: `frame_to_rgba` is
+	// handed `len(raw)/bps*4`, which for a 3-sample frame is three times the
+	// pixel count. The texture upload demands exactly w*h*4, so both paths
+	// must produce that. Returning the caller's slice whole failed Skald's
+	// size check ("size mismatch (w=100 h=100, 120000 bytes given)") and the
+	// frame never reached the GPU — a black colour image over a correct CPU
+	// render.
+	need := ow * oh * 4
+	if rotate == 0 && !flip_h && !flip_v {
+		return src[:min(len(src), need)], w, h
+	}
+	out = make([]u8, need, allocator)
 	for dy in 0 ..< oh {
 		dv := (f32(dy) + 0.5) / f32(oh)
 		for dx in 0 ..< ow {

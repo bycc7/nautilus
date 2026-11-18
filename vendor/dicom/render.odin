@@ -90,21 +90,80 @@ render_gray8 :: proc (info: Pixel_Info, src: []u8, dst: []u8, opts: Render_Optio
 	return true
 }
 
-// Renders an RGB frame. 8-bit samples pass through; wider samples are reduced by the same
+// Renders a colour frame. 8-bit samples pass through; wider samples are reduced by the same
 // VOI window, applied per channel.
+//
+// YBR: PS3.5 lets a colour instance be stored as YCbCr. The JPEG family of
+// transfer syntaxes always is (libjpeg's output colour space is YCbCr, and
+// this decoder keeps it that way), and a native YBR_FULL / YBR_FULL_422
+// instance says so in (0028,0004). The conversion belongs HERE, not in the
+// decoder: one place, applied to every source of YCbCr.
+//
+// Skipping it is not a colour cast — the chroma bytes (0x80 near neutral)
+// land in green and blue, so a dark image renders as a bright cyan-green
+// frame with a collapsed red channel.
 render_rgb8 :: proc (info: Pixel_Info, src: []u8, dst: []u8, opts: Render_Options) -> bool {
 	pixels := info.rows * info.cols
 	bps := info.bytes_per_sample
 	if pixels <= 0 || len(dst) < pixels * 3 do return false
+
+	ybr := info.photometric == .YBR_FULL_422 || info.photometric == .YBR_FULL ||
+	       info.photometric == .YBR_RCT || info.photometric == .YBR_ICT
+
+	// Native YBR_FULL_422 packs one CbCr pair per two pixels (two bytes per
+	// pixel). Expand it first so the rest of the path sees one triple per
+	// pixel.
+	if ybr && info.subsampled_422 && bps == 1 {
+		return render_expand_ybr422(src, dst, pixels)
+	}
+
 	if bps == 1 && !opts.valid_window && opts.slope == 0 {
-		copy(dst[:pixels * 3], src[:pixels * 3])
+		if !ybr {
+			copy(dst[:pixels * 3], src[:pixels * 3])
+			return true
+		}
+		// YCbCr: convert without touching the window.
+		for p in 0 ..< pixels {
+			render_ybr_to_rgb(
+				f64(src[p * 3 + 0]), f64(src[p * 3 + 1]), f64(src[p * 3 + 2]),
+				&dst[p * 3 + 0], &dst[p * 3 + 1], &dst[p * 3 + 2])
+		}
 		return true
 	}
+
+	if ybr {
+		// The VOI window is a LUMA window (PS3.3 C.11.2.1.2): it maps Y, and
+		// the chroma passes through untouched. Applying it per channel — the
+		// grey path below — rescales Cb/Cr toward the middle of the byte
+		// range, so the matrix then produces saturated wrong colours from
+		// what was a near-neutral frame.
+		for p in 0 ..< pixels {
+			y := render_normalize(render_sample(src, p * 3 + 0, bps), info)
+			if opts.valid_window do y = f64(render_map(y, opts.center, opts.width))
+			cb := render_normalize(render_sample(src, p * 3 + 1, bps), info)
+			cr := render_normalize(render_sample(src, p * 3 + 2, bps), info)
+			render_ybr_to_rgb(y, cb, cr,
+				&dst[p * 3 + 0], &dst[p * 3 + 1], &dst[p * 3 + 2])
+		}
+		return true
+	}
+
 	for i in 0 ..< pixels * 3 {
 		v := render_normalize(render_sample(src, i, bps), info)
 		dst[i] = render_map(v, opts.center, opts.width) if opts.valid_window else u8(clamp(v, 0, 255))
 	}
 	return true
+}
+
+// render_ybr_to_rgb is the full-range BT.601 matrix DICOM specifies for
+// YBR_FULL / YBR_FULL_422 (PS3.3 C.7.6.3.1.2), matching pydicom.
+@(private)
+render_ybr_to_rgb :: proc (y, cb_in, cr_in: f64, r, g, b: ^u8) {
+	cb := cb_in - 128
+	cr := cr_in - 128
+	r^ = u8(clamp(y + 1.402 * cr + 0.5, 0, 255))
+	g^ = u8(clamp(y - 0.344136 * cb - 0.714136 * cr + 0.5, 0, 255))
+	b^ = u8(clamp(y + 1.772 * cb + 0.5, 0, 255))
 }
 
 // Expands native YBR_FULL_422 (two bytes per pixel: Y0 Y1 Cb Cr) to interleaved RGB using

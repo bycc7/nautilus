@@ -4,6 +4,7 @@ package nautilus
 // dicom.render_gray8's per-pixel math across every combination that
 // matters clinically, and must pack RGBA8 with opaque alpha.
 
+import "core:os"
 import "core:sync"
 import "core:testing"
 import d "../vendor/dicom"
@@ -243,4 +244,93 @@ lut_auto_window_includes_the_rescale :: proc(t: ^testing.T) {
 	// The whole point: the frame must not collapse to one value.
 	testing.expectf(t, int(hi) - int(lo) >= 8,
 		"the rescaled auto window must not render flat, range %d..%d", lo, hi)
+}
+
+// A JPEG Baseline colour instance stores YCbCr, not RGB. The decoder
+// deliberately leaves it in YCbCr (libjpeg's output colour space), so the
+// render layer owes the BT.601 conversion. Without it the picture is not
+// merely off-colour — the chroma bytes land in the red channel and the image
+// reads as a dark, wrong-coloured frame.
+//
+// Reference values are pydicom's `pixel_array` for the same file (frame 0,
+// top-left 2x2 = [3,0,5], [15,9,19]).
+@(test)
+jpeg_ybr_frame_renders_as_rgb :: proc(t: ^testing.T) {
+	path := "D:/Odin/corpus_ext/examples_ybr_color.dcm"
+	if !os.exists(path) do return // sample corpus is not part of the repo
+
+	frame, err := load_frame_cpu(path)
+	if frame == nil {
+		testing.expectf(t, false, "load failed: %s", err)
+		return
+	}
+	defer free_uncached_frame(frame)
+
+	testing.expect_value(t, frame.info.photometric, d.Photometric.YBR_FULL_422)
+
+	pixels := frame.info.rows * frame.info.cols
+	rgba := make([]u8, pixels * 4, context.allocator)
+	defer delete(rgba)
+	testing.expectf(t, frame_to_rgba(frame, frame.window, rgba), "render failed")
+
+	// Top-left pixel: pydicom says (3, 0, 5).
+	testing.expectf(t, abs(int(rgba[0]) - 3) <= 8,
+		"R of the first pixel must follow the YCbCr matrix, got %d (want ~3)", rgba[0])
+	testing.expectf(t, abs(int(rgba[1]) - 0) <= 8,
+		"G of the first pixel, got %d (want ~0)", rgba[1])
+	testing.expectf(t, abs(int(rgba[2]) - 5) <= 8,
+		"B of the first pixel, got %d (want ~5)", rgba[2])
+
+	// The frame is dark and nearly neutral; treating YCbCr as RGB left the
+	// green/blue channels around 170 while red collapsed.
+	sum_r, sum_g, sum_b: u64
+	for i in 0 ..< pixels {
+		sum_r += u64(rgba[i * 4 + 0])
+		sum_g += u64(rgba[i * 4 + 1])
+		sum_b += u64(rgba[i * 4 + 2])
+	}
+	mr := f64(sum_r) / f64(pixels)
+	mg := f64(sum_g) / f64(pixels)
+	mb := f64(sum_b) / f64(pixels)
+	testing.expectf(t, mr < 60 && mg < 60 && mb < 60,
+		"a dark frame must stay dark: mean RGB = %.0f/%.0f/%.0f", mr, mg, mb)
+	testing.expectf(t, abs(mr - mg) < 30 && abs(mg - mb) < 30,
+		"channels must stay close on a near-neutral frame: %.0f/%.0f/%.0f", mr, mg, mb)
+
+	// The auto window for a colour frame must come from LUMA alone. Scanning
+	// every byte mixes the chroma (0x80-ish) into the range and pulls the
+	// window toward the middle of the byte range, which brightens a dark
+	// frame into a grey wash.
+	testing.expectf(t, frame.window.center < 128,
+		"the auto window must follow luma, not the chroma bytes: C=%.0f W=%.0f",
+		frame.window.center, frame.window.width)
+}
+
+// The texture upload demands exactly w*h*4 bytes. `frame_to_rgba` is handed
+// a buffer sized from the RAW byte count, which for a 3-sample frame is three
+// times the pixel count — so the identity orientation must trim to the image
+// size. Returning the caller's slice whole failed Skald's size check with
+// "size mismatch (w=100 h=100, 120000 bytes given)" and the frame never
+// reached the GPU: a black colour image over a correct CPU render.
+@(test)
+orient_identity_returns_exactly_the_image :: proc(t: ^testing.T) {
+	// A 3-sample frame's render buffer: 3x the pixels, as the viewport
+	// allocates it.
+	w, h := 4, 3
+	big := make([]u8, w * h * 3 * 4, context.allocator)
+	defer delete(big)
+	for i in 0 ..< len(big) do big[i] = u8(i & 0xFF)
+
+	tex, ow, oh := orient_rgba(big, w, h, 0, false, false, context.temp_allocator)
+	testing.expect_value(t, ow, w)
+	testing.expect_value(t, oh, h)
+	testing.expectf(t, len(tex) == w * h * 4,
+		"the upload buffer must be exactly w*h*4, got %d for %dx%d", len(tex), w, h)
+
+	// A rotated orientation allocates its own buffer; it must be exact too.
+	tex2, ow2, oh2 := orient_rgba(big, w, h, 1, false, false, context.temp_allocator)
+	testing.expect_value(t, ow2, h)
+	testing.expect_value(t, oh2, w)
+	testing.expectf(t, len(tex2) == ow2 * oh2 * 4,
+		"a rotated buffer must be exactly w*h*4, got %d for %dx%d", len(tex2), ow2, oh2)
 }
