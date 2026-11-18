@@ -251,7 +251,7 @@ install_result :: proc(s: ^App_State, res: Load_Result) {
 window_reset :: proc(vp: ^Viewport_Window, f: ^Cached_Frame) {
 	w := f.window
 	if !w.valid_window {
-		c, width := lut_auto_window(f.info, f.raw)
+		c, width := lut_auto_window(f.info, f.raw, w.slope, w.intercept)
 		w.center, w.width, w.valid_window = c, width, true
 	}
 	w.invert = f.info.photometric == .Monochrome1

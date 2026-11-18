@@ -268,7 +268,7 @@ inspect_diagnostic :: proc(path: string, source: []u8,
 	// LUT cost, measured with the same pipeline the viewport runs.
 	w := dataset_window(&doc, info)
 	if !w.valid_window {
-		c, width := lut_auto_window(info, raw)
+		c, width := lut_auto_window(info, raw, w.slope, w.intercept)
 		w.center, w.width, w.valid_window = c, width, true
 	}
 	lut_sw := init_stopwatch()

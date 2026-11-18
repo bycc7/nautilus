@@ -191,3 +191,56 @@ orient_rgba_agrees_with_pointer_mapping :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+lut_auto_window_includes_the_rescale :: proc(t: ^testing.T) {
+	// A Secondary Capture commonly carries RescaleSlope/Intercept and NO
+	// WindowCenter/Width. The auto window must run over the RESCALED values,
+	// exactly as render_gray8 does. Taking the raw range put the window on
+	// stored numbers the intercept had shifted thousands of units away, so
+	// every sample mapped to the same byte — the reported black SC series.
+	info := d.Pixel_Info{
+		rows = 4, cols = 4, samples = 1, frames = 1,
+		bits_allocated = 16, bits_stored = 16, high_bit = 15,
+		signed = false, bytes_per_sample = 2,
+		photometric = .Monochrome2, frame_bytes = 4 * 4 * 2,
+	}
+	raw := make([]u8, 32)
+	defer delete(raw)
+	for i in 0 ..< 16 {
+		v := u16(i * 47) // raw 0..705
+		raw[i * 2] = u8(v & 0xFF)
+		raw[i * 2 + 1] = u8(v >> 8)
+	}
+
+	// The intercept moves the data far from zero: raw 0..705 -> -4000..-3295.
+	c, w := lut_auto_window(info, raw, 1, -4000)
+	testing.expectf(t, w > 1, "the auto window must span the rescaled range, width %v", w)
+	testing.expectf(t, c < -3000 && c > -4100,
+		"the auto window must be centred on the rescaled values, centre %v", c)
+
+	auto := d.Render_Options{slope = 1, intercept = -4000, center = c, width = w,
+		valid_window = true, invert = false}
+
+	want := make([]u8, 16)
+	defer delete(want)
+	testing.expect(t, d.render_gray8(info, raw, want, auto))
+
+	lut := new(Lut64K)
+	defer free(lut)
+	build_lut(lut, info, auto)
+	rgba := make([]u8, 16 * 4)
+	defer delete(rgba)
+	testing.expect(t, apply_lut_u16(lut, raw, rgba))
+
+	lo, hi := u8(255), u8(0)
+	for p in 0 ..< 16 {
+		testing.expectf(t, rgba[p * 4] == want[p],
+			"pixel %d: LUT %d != reference %d", p, rgba[p * 4], want[p])
+		if rgba[p * 4] < lo do lo = rgba[p * 4]
+		if rgba[p * 4] > hi do hi = rgba[p * 4]
+	}
+	// The whole point: the frame must not collapse to one value.
+	testing.expectf(t, int(hi) - int(lo) >= 8,
+		"the rescaled auto window must not render flat, range %d..%d", lo, hi)
+}

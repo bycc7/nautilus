@@ -145,7 +145,10 @@ frame_from_document :: proc(doc: ^d.Document, key: string) -> (frame: ^Cached_Fr
 
 	opts := dataset_window(doc, info)
 	if !opts.valid_window {
-		c, w := lut_auto_window(info, raw)
+		// The auto window must see the rescaled values, or an SC carrying
+		// RescaleSlope/Intercept but no VOI windows against raw stored
+		// numbers and renders flat.
+		c, w := lut_auto_window(info, raw, opts.slope, opts.intercept)
 		opts.center, opts.width = c, w
 		opts.valid_window = true
 	}

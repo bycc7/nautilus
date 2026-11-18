@@ -57,9 +57,23 @@ build_lut :: proc(lut: ^Lut64K, info: d.Pixel_Info, opts: d.Render_Options) {
 }
 
 // lut_auto_window computes the min/max stretch window over the frame's
-// stored samples (no rescale), matching what render_gray8 does when
+// stored samples, matching what render_gray8 does when
 // opts.valid_window is false. Feed the result into Render_Options.
-lut_auto_window :: proc(info: d.Pixel_Info, src: []u8) -> (center, width: f64) {
+//
+// The rescale MUST be folded in, exactly as the reference does: a
+// Secondary Capture that carries RescaleSlope/Intercept but no
+// WindowCenter (the common SC shape) stores raw values the intercept
+// shifts far from zero. Taking the raw range put the auto window on the
+// stored numbers, so the mapped output saturated to a single value —
+// the reported black SC series.
+lut_auto_window :: proc(
+	info: d.Pixel_Info,
+	src: []u8,
+	slope := 1.0,
+	intercept := 0.0,
+) -> (center, width: f64) {
+	sl := slope
+	if sl == 0 do sl = 1
 	lo, hi: f64 = 1e300, -1e300
 	bps := info.bytes_per_sample
 	for i in 0 ..< len(src) / max(bps, 1) {
@@ -70,7 +84,7 @@ lut_auto_window :: proc(info: d.Pixel_Info, src: []u8) -> (center, width: f64) {
 		case 2: raw = i64(u16(src[off]) | u16(src[off + 1]) << 8)
 		case:  raw = i64(u32(src[off]) | u32(src[off+1]) << 8 | u32(src[off+2]) << 16 | u32(src[off+3]) << 24)
 		}
-		v := lut_normalize(raw, info)
+		v := lut_normalize(raw, info) * sl + intercept
 		if v < lo do lo = v
 		if v > hi do hi = v
 	}
