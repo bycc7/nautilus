@@ -363,11 +363,31 @@ session_start_frame :: proc(h: ^Session, job: Fetch_Job) {
 }
 
 // session_request queues one frame. Returns false when it is already queued.
+//
+// A frame that is already queued but not yet in flight is PROMOTED when the
+// caller asks for it sooner: `remote_queue_all` asks for every frame of a
+// study at `.Rest`, in series order, so a series at the bottom of the sidebar
+// sits behind everything above it. When the user clicks that series, the pane
+// needs its first frame now — dropping the request as "already queued" left
+// the pane showing the previous series while the transport worked through the
+// backlog. Promoting in place (never demoting) moves it to the front of its
+// new priority class instead.
 session_request :: proc(h: ^Session, series_uid, image_uid: string,
 	priority: Fetch_Priority) -> bool {
 	if h == nil do return false
 	key := concat_paths(series_uid, "/", image_uid)
-	if h.requested[key] do return false
+	if h.requested[key] {
+		for &job in h.queue {
+			if job.series_uid != series_uid || job.image_uid != image_uid do continue
+			if u8(priority) < u8(job.priority) {
+				job.priority = priority
+				insertion_sort_jobs(h.queue[:])
+				return true
+			}
+			return false // already queued at least this urgently
+		}
+		return false // in flight or finished; it will arrive
+	}
 	h.requested[key] = true
 
 	append(&h.queue, Fetch_Job{

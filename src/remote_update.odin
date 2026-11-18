@@ -170,9 +170,12 @@ remote_pump :: proc(s: ^App_State) {
 			}
 			// Count DISTINCT instances: a frame that left the cache is
 			// re-fetched while paging, and a plain counter made the status
-			// bar report more frames than the study holds.
-			if !s.remote.arrived[ev.image_uid] {
-				s.remote.arrived[ev.image_uid] = true
+			// bar report more frames than the study holds. The key is
+			// series AND image: two series can number their instances the
+			// same (I1, I2, …), and image alone then under-counts the study.
+			arrived_key := fmt.aprintf("%s/%s", ev.series_uid, ev.image_uid)
+			if !s.remote.arrived[arrived_key] {
+				s.remote.arrived[arrived_key] = true
 				s.remote.fetched += 1
 			}
 			frame, ferr := remote_frame_from_bytes(ev.bytes,

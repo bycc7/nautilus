@@ -263,7 +263,9 @@ show_entry_in :: proc(s: ^App_State, entry: u32, vp: int) {
 			// A remote neighbour is fetched from the transport, not the disk
 			// pool: its key has no file behind it.
 			if remote_is_remote_key(pk.file) {
-				remote_request_for(s, pe)
+				// Neighbours warm behind the frame on screen: promoting them
+				// to .Visible would let the prefetcher compete with the pane.
+				remote_request_for(s, pe, .Near)
 				continue
 			}
 			// Prefetch carries generation 0 so a drain never mistakes

@@ -655,3 +655,105 @@ install_cached_asks_for_a_tag_refresh :: proc(t: ^testing.T) {
 	testing.expectf(t, s.vframes[s.active_vp] == frame,
 		"the pane must adopt the frame")
 }
+
+// fake_pacs_index_multi builds an index with two series so a test can jump
+// between them. Written with explicit writes: `sbprintf` treats `{` as a
+// format spec.
+fake_pacs_index_multi :: proc(s1_frames, s2_frames: int) -> string {
+	b := strings.builder_make()
+	strings.write_string(&b,
+		`{"code":"200","data":[{"pat":{"patientName":"P","patientID":"PID"},` +
+		`"std":{"studyUID":"STUDY","studyDescription":"远端检查"},"sers":{`)
+	counts := [?]int{s1_frames, s2_frames}
+	for frames, si in counts {
+		number := si + 1
+		if si > 0 do strings.write_string(&b, ",")
+		fmt.sbprintf(&b, `"S%d":{{"seriesUID":"S%d","seriesNumber":"%d",` +
+			`"modality":"CR","seriesDescription":"AP","imgs":{{`,
+			number, number, number)
+		for i in 1 ..= frames {
+			if i > 1 do strings.write_string(&b, ",")
+			fmt.sbprintf(&b,
+				`"I%d":{{"imageUID":"I%d","imageNumber":"%d","width":"2","height":"2"}}`,
+				i, i, i)
+		}
+		strings.write_string(&b, "}}")
+	}
+	strings.write_string(&b, "}}]}")
+	return strings.to_string(b)
+}
+
+// The reported flow: series 1 is playing, the user clicks a later series that
+// has not streamed yet. The sidebar cursor starts looping through it while the
+// pane keeps the previous series' image.
+@(test)
+clicking_an_unstreamed_series_switches_the_pane :: proc(t: ^testing.T) {
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	// S1 is long so the transport is still busy with it; S2 is the series the
+	// user jumps to.
+	pacs := fake_pacs_start(fake_pacs_index_multi(40, 4), dicom, 49561)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(64)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Load})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	// Wait for the index and the first S1 frame, but not for the whole study.
+	for i in 0 ..< 400 {
+		sync.lock(&update_calling_tests)
+		n2, _ := update(s, Msg{kind = .Remote_Poll})
+		sync.unlock(&update_calling_tests)
+		s = n2
+		if s.has_tree && s.vframes[s.active_vp] != nil do break
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expectf(t, s.has_tree, "the index must install")
+	testing.expectf(t, s.vframes[s.active_vp] != nil, "S1 must be on screen")
+	testing.expectf(t, s.remote.fetched < 44,
+		"the study must still be streaming when the user clicks (fetched %d)",
+		s.remote.fetched)
+	if !s.has_tree || s.vframes[s.active_vp] == nil do return
+
+	// Click the second series' header row.
+	row := -1
+	for r, i in s.rows {
+		if r.kind == .Series && r.series == 1 do row = i
+	}
+	testing.expectf(t, row >= 0, "the sidebar must list the second series")
+	if row < 0 do return
+
+	sync.lock(&update_calling_tests)
+	select_row(&s, row)
+	sync.unlock(&update_calling_tests)
+
+	// Playback on the new series, the way the run loop keeps ticking.
+	sync.lock(&update_calling_tests)
+	n3, _ := update(s, Msg{kind = .Toggle_Cine})
+	sync.unlock(&update_calling_tests)
+	s = n3
+
+	for i in 0 ..< 24 {
+		sync.lock(&update_calling_tests)
+		n4, _ := update(s, Msg{kind = .Cine_Tick})
+		sync.unlock(&update_calling_tests)
+		s = n4
+		sync.lock(&update_calling_tests)
+		n5, _ := update(s, Msg{kind = .Remote_Poll})
+		sync.unlock(&update_calling_tests)
+		s = n5
+		time.sleep(2 * time.Millisecond)
+	}
+
+	f := s.vframes[s.active_vp]
+	testing.expectf(t, f != nil, "the pane must keep a frame")
+	if f == nil do return
+	testing.expectf(t, strings.contains(f.key.file, "/S2/"),
+		"the pane must show the clicked series, still showing %s", f.key.file)
+}

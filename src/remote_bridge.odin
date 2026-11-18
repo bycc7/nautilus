@@ -129,7 +129,12 @@ remote_pane_wants :: proc(s: ^App_State, series_uid, image_uid: string) -> bool 
 // remote_request_for asks the transport for one frame. It is the remote
 // counterpart of a disk decode: paging to a frame the cache no longer holds
 // must fetch it again instead of trying to open the synthetic key.
-remote_request_for :: proc(s: ^App_State, entry: u32) {
+//
+// `priority` is the pane's urgency: `.Visible` for the frame on screen (a
+// click or a playback step must produce that image next), `.Near` for the
+// neighbours the prefetcher warms.
+remote_request_for :: proc(s: ^App_State, entry: u32,
+	priority := remote.Fetch_Priority.Visible) {
 	if s.remote.session == nil do return
 	if !s.has_tree || entry >= u32(len(s.tree.entries)) do return
 	e := s.tree.entries[entry]
@@ -137,5 +142,5 @@ remote_request_for :: proc(s: ^App_State, entry: u32) {
 	st := &s.tree.studies[e.study]
 	if e.series >= u32(len(st.series)) do return
 	ser := &st.series[e.series]
-	remote.session_request(s.remote.session, ser.uid, e.sop_uid, .Visible)
+	remote.session_request(s.remote.session, ser.uid, e.sop_uid, priority)
 }

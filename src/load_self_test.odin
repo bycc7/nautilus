@@ -12,6 +12,7 @@ package nautilus
 import "core:fmt"
 import "core:time"
 import remote "remote"
+import "core:strings"
 
 load_self_test :: proc(link: string) -> int {
 	s := state_init()
@@ -164,6 +165,39 @@ load_self_test :: proc(link: string) -> int {
 	}
 	if line := remote_status_line(&s); line != "" {
 		fmt.printfln("status %s", line)
+	}
+
+	// Click a second series that has not finished streaming — the reported
+	// flow: series 1 is playing, the user clicks a later series, the sidebar
+	// cursor loops on it while the pane keeps series 1's image.
+	if len(s.tree.studies) > 0 && len(s.tree.studies[0].series) > 1 {
+		row := -1
+		for r, i in s.rows {
+			if r.kind == .Series && r.series == 1 do row = i
+		}
+		if row >= 0 {
+			s, _ = update(s, Msg{kind = .Select_Row, row = row})
+			s, _ = update(s, Msg{kind = .Toggle_Cine})
+			got_s2 := false
+			deadline = time.tick_now()
+			for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 8000 {
+				s, _ = update(s, Msg{kind = .Cine_Tick})
+				s, _ = update(s, Msg{kind = .Remote_Poll})
+				if f := s.vframes[s.active_vp]; f != nil &&
+				   strings.contains(f.key.file, "/S2/") {
+					got_s2 = true
+					break
+				}
+				time.sleep(2 * time.Millisecond)
+			}
+			if !got_s2 {
+				fmt.eprintfln("FAIL  点击未加载完的序列后窗格没有切换（仍是 %s）",
+					s.vframes[s.active_vp] != nil ? s.vframes[s.active_vp].key.file : "<nil>")
+				return 1
+			}
+			fmt.printfln("click  切换到 %s（已取 %d/%d）",
+				s.vframes[s.active_vp].key.file, s.remote.fetched, s.remote.total)
+		}
 	}
 
 	fmt.println("LOAD SELF-TEST OK")

@@ -232,3 +232,33 @@ session_pending_tracks_work_left :: proc(t: ^testing.T) {
 
 	testing.expectf(t, !session_pending(nil), "nil is idle")
 }
+
+@(test)
+session_request_promotes_a_queued_frame :: proc(t: ^testing.T) {
+	// The bulk queue asks for every frame at .Rest in series order. A later
+	// .Visible request for one of them must move it to the front — clicking
+	// a series that has not streamed yet depends on it.
+	rs := route_server_start(SESSION_INDEX, "D", 48101)
+	defer route_server_stop(rs)
+
+	h, _ := session_open(Endpoint{host = fmt.aprintf("127.0.0.1:%d", rs.port),
+		study_uid = "STUDY", org_code = "o", system_code = "s", pacs_type = "01", token = "tk"})
+	defer session_close(h)
+	_ = session_wait(h, 5000) // index
+
+	testing.expect(t, session_request(h, "S1", "I1", .Rest))
+	testing.expect(t, session_request(h, "S1", "I2", .Rest))
+	testing.expect(t, session_request(h, "S1", "I1", .Visible),
+		"an already-queued frame must be promotable")
+	testing.expect(t, len(h.queue) == 2, "promotion must not duplicate the job")
+
+	// The promoted job is now first.
+	testing.expectf(t, h.queue[0].image_uid == "I1" && h.queue[0].priority == .Visible,
+		"the promoted job must lead the queue, got %s/%v",
+		h.queue[0].image_uid, h.queue[0].priority)
+
+	// A lower-urgency request must not demote it.
+	testing.expect(t, !session_request(h, "S1", "I1", .Near),
+		"a weaker request must not demote")
+	testing.expect_value(t, h.queue[0].priority, Fetch_Priority.Visible)
+}
