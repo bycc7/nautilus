@@ -84,66 +84,31 @@ export_writes_the_study_folder_and_a_zip :: proc(t: ^testing.T) {
 	testing.expectf(t, s.export_job == nil,
 		"the export must finish within %d frames", frames)
 	testing.expectf(t, s.export.err == "", "export failed: %s", s.export.err)
-	testing.expectf(t, s.export.folder != "", "the export must report its folder")
 	if s.export.err != "" do return
 
-	// 1. One folder per series, one file per instance, named by number.
-	// `export.folder` is the absolute study folder the worker created.
-	series_dir := strings.clone(s.export.folder)
-	defer delete(series_dir)
-
-	info, serr := os.stat(series_dir, context.allocator)
-	testing.expectf(t, serr == nil, "the study folder must exist: %v", serr)
-	if serr != nil do return
-	testing.expectf(t, info.type == .Directory, "the study folder must be a directory")
-
-	// The loose files carry the instance bytes: compare one against the
-	// DICOM the server served.
-	// The study folder holds one directory per series plus studyIndex.json.
-	files, derr := os.read_all_directory_by_path(series_dir, context.allocator)
-	testing.expectf(t, derr == nil, "read dir %s: %v", series_dir, derr)
-
-	series_dirs := 0
-	has_json := false
-	if derr == nil {
-		for fi in files {
-			if fi.type == .Directory {
-				series_dirs += 1
-				// Each series folder holds the instances as .dcm files.
-				sub, _ := filepath.join({series_dir, fi.name}, context.allocator)
-				inner, ierr := os.read_all_directory_by_path(sub, context.allocator)
-				if ierr == nil {
-					dcms := 0
-					for si in inner do if strings.has_suffix(si.name, ".dcm") do dcms += 1
-					testing.expectf(t, dcms == 3,
-						"series folder %s must hold all 3 instances, got %d", fi.name, dcms)
-					for si in inner do os.file_info_delete(si, context.allocator)
-					delete(inner)
-				}
-				delete(sub)
-			} else if fi.name == "studyIndex.json" {
-				has_json = true
-			}
+	// 1. Downloads gets ONE artefact: the zip. The loose folder is scratch —
+	// it exists only while the archive is being written, then goes away.
+	// Leaving it behind is the reported "Downloads has both a folder and a
+	// zip" — the user asked for the zip, and a study folder beside it is
+	// duplicate bytes and a second thing to clean up.
+	entries_root, rerr2 := os.read_all_directory_by_path(dir, context.allocator)
+	testing.expectf(t, rerr2 == nil, "read output dir: %v", rerr2)
+	if rerr2 == nil {
+		folders := 0
+		zips := 0
+		for fi in entries_root {
+			if fi.type == .Directory do folders += 1
+			if strings.has_suffix(fi.name, ".zip") do zips += 1
 		}
-		testing.expectf(t, series_dirs == 1, "one series folder expected, got %d", series_dirs)
-		testing.expectf(t, has_json, "studyIndex.json must sit in the study folder")
-		for fi in files do os.file_info_delete(fi, context.allocator)
-		delete(files)
+		testing.expectf(t, folders == 0,
+			"the output dir must hold no study folder, found %d", folders)
+		testing.expectf(t, zips == 1, "exactly one zip expected, got %d", zips)
+		for fi in entries_root do os.file_info_delete(fi, context.allocator)
+		delete(entries_root)
 	}
 
-	// 2. studyIndex.json is the server's own response, byte for byte.
-	json_path, _ := filepath.join({series_dir, "studyIndex.json"}, context.allocator)
-	defer delete(json_path)
-	raw, rerr := os.read_entire_file(json_path, context.allocator)
-	testing.expectf(t, rerr == nil, "studyIndex.json must exist: %v", rerr)
-	if rerr == nil {
-		defer delete(raw)
-		testing.expectf(t, len(raw) == len(served_index),
-			"studyIndex.json is %d bytes, the served index is %d", len(raw), len(served_index))
-		testing.expect_value(t, string(raw), served_index)
-	}
-
-	// 3. The zip sits next to the folder and holds the same entries.
+	// 2. The zip holds the study folder's contents: studyIndex.json at its
+	// root, one directory per series, the instances as .dcm files.
 	zip_path := strings.clone(s.export.zip_path)
 	defer delete(zip_path)
 	zbytes, zerr := os.read_entire_file(zip_path, context.allocator)
@@ -164,13 +129,33 @@ export_writes_the_study_folder_and_a_zip :: proc(t: ^testing.T) {
 
 	zip_has_json := false
 	instance_count := 0
+	series_dirs := 0
 	for n in names {
 		if n == "studyIndex.json" do zip_has_json = true
 		if strings.has_suffix(n, ".dcm") do instance_count += 1
+		if strings.contains(n, "/") && !strings.has_suffix(n, ".dcm") do series_dirs += 1
 	}
 	testing.expectf(t, zip_has_json, "the zip must carry studyIndex.json at its root")
 	testing.expectf(t, instance_count == 3,
 		"the zip must carry all 3 instances, got %d", instance_count)
+	// The instances keep their series folder inside the archive: a flat
+	// dump would collide two series' "IM0001_<uid>.dcm" and lose the
+	// grouping the folder layout was for.
+	for n in names {
+		if strings.has_suffix(n, ".dcm") {
+			testing.expectf(t, strings.contains(n, "/"),
+				"instance %q must sit inside its series folder", n)
+		}
+	}
+
+	// studyIndex.json is the server's own bytes, not a re-serialisation.
+	for e in entries {
+		if e.name != "studyIndex.json" do continue
+		testing.expectf(t, len(e.data) == len(served_index),
+			"studyIndex.json is %d bytes, the served index is %d",
+			len(e.data), len(served_index))
+		testing.expect_value(t, string(e.data), served_index)
+	}
 }
 
 @(test)

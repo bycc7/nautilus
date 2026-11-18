@@ -124,7 +124,6 @@ state_destroy :: proc(s: ^App_State) {
 	if s.export.label != "" do delete(s.export.label)
 	if s.export.result != "" do delete(s.export.result)
 	if s.export.err != "" do delete(s.export.err)
-	if s.export.folder != "" do delete(s.export.folder)
 	if s.export.zip_path != "" do delete(s.export.zip_path)
 	if s.path != "" do delete(s.path)
 	if s.last_dir != "" do delete(s.last_dir)
@@ -590,7 +589,6 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		// dialog must take it with it (the reported leftover).
 		if ns.export.result != "" { delete(ns.export.result); ns.export.result = "" }
 		if ns.export.err != "" { delete(ns.export.err); ns.export.err = "" }
-		if ns.export.folder != "" { delete(ns.export.folder); ns.export.folder = "" }
 		if ns.export.zip_path != "" { delete(ns.export.zip_path); ns.export.zip_path = "" }
 
 	case .Remote_Load:

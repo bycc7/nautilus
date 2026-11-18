@@ -31,8 +31,7 @@ Export_State :: struct {
 	label:    string, // owned; "正在下载 12/180"
 	result:   string, // owned; where the zip landed
 	err:      string, // owned; why the export failed
-	folder:   string, // owned; the study folder's name
-	zip_path: string, // owned; the zip's name
+	zip_path: string, // owned; the zip's full path
 }
 
 // Export_Job is one running export, owned by `App_State.export_job` until
@@ -44,7 +43,6 @@ Export_Job :: struct {
 	failed:   int,
 	finished: bool,
 	err:      string, // owned
-	folder:   string, // owned; absolute path of the study folder
 	zip_path: string, // owned; absolute path of the zip
 	thread:   ^thread.Thread,
 	// heap is the mutex-guarded process allocator. A worker's
@@ -143,8 +141,6 @@ export_poll :: proc(s: ^App_State) {
 		if s.export.err != "" do delete(s.export.err)
 		s.export.err = strings.clone(err)
 	} else {
-		if s.export.folder != "" do delete(s.export.folder)
-		s.export.folder = strings.clone(job.folder)
 		if s.export.zip_path != "" do delete(s.export.zip_path)
 		s.export.zip_path = strings.clone(job.zip_path)
 		if s.export.result != "" do delete(s.export.result)
@@ -159,7 +155,6 @@ export_poll :: proc(s: ^App_State) {
 	// allocator than the one that allocated is what the tracker reports as a
 	// bad free). State the allocator explicitly on both sides.
 	if job.err != "" do delete(job.err, runtime.default_allocator())
-	if job.folder != "" do delete(job.folder, runtime.default_allocator())
 	if job.zip_path != "" do delete(job.zip_path, runtime.default_allocator())
 	if job.target != "" do delete(job.target, runtime.default_allocator())
 	if job.root != "" do delete(job.root, runtime.default_allocator())
@@ -317,7 +312,7 @@ export_thread :: proc(t: ^thread.Thread) {
 	// A fresh thread's default context has no temp allocator: the first
 	// `context.temp_allocator` use (every fmt call, every builder) faults.
 	// Give the thread a scratch arena, and hand owned strings to the global
-	// heap — `job.folder` and `job.zip_path` outlive this thread and are
+	// heap — `job.zip_path` outlives this thread and is
 	// read by `export_poll` on the main thread.
 	job := cast(^Export_Job)t.data
 	context.allocator = job.heap
@@ -336,17 +331,31 @@ export_thread :: proc(t: ^thread.Thread) {
 // A failed instance is counted and skipped: one dead frame out of 300 must
 // not throw away the other 299, and the dialog reports the count.
 export_run :: proc(job: ^Export_Job) {
-	base, _ := filepath.join({job.target, job.root}, runtime.default_allocator())
-	// Main-thread heap, explicitly: `export_poll` frees these on the UI
-	// thread with the same allocator. The worker's `context.allocator` is a
-	// locking wrapper, and allocating through one allocator while freeing
-	// through another is what the tracker reports as a bad free.
-	job.folder = strings.clone(base, runtime.default_allocator())
-	zip_path := fmt.aprintf("%s.zip", base, allocator = runtime.default_allocator())
+	// Downloads gets the zip and nothing else. The loose files are scratch:
+	// they are staged under the system temp directory and removed once the
+	// archive is written. Writing them into Downloads and leaving them there
+	// put a study folder next to the zip — the reported "why are there two
+	// things" — and doubled the bytes on the user's disk.
+	zip_path := fmt.aprintf("%s/%s.zip", job.target, job.root,
+		allocator = runtime.default_allocator())
 	job.zip_path = zip_path
 
-	if err := os.make_directory_all(base); err != nil {
-		export_finish(job, fmt.aprintf("无法创建目录：%s", base))
+	base, _ := os.make_directory_temp("", "nautilus-export-", runtime.default_allocator())
+	if base == "" {
+		export_finish(job, "无法创建临时目录")
+		return
+	}
+	// The scratch tree is removed whatever happens: a failed export must not
+	// leave half a study in %TEMP% forever.
+	defer {
+		os.remove_all(base)
+		delete(base, runtime.default_allocator())
+	}
+	// The zip's directory may not exist yet (the test override points at a
+	// path it created, but a user's Downloads is not guaranteed present on a
+	// fresh profile).
+	if err := os.make_directory_all(job.target); err != nil {
+		export_finish(job, fmt.aprintf("无法创建目录：%s", job.target))
 		return
 	}
 
@@ -449,7 +458,11 @@ export_zip_folder :: proc(base, zip_path: string) -> string {
 			if serr == nil {
 				for sf in sub_files {
 					if sf.type == .Directory do continue
-					rel, _ := filepath.join({name, sf.name}, context.allocator)
+					// ZIP paths are always forward-slash, on every OS: the
+					// archive outlives the platform it was written on, and
+					// some unzippers treat a backslash as a literal
+					// filename character rather than a separator.
+					rel := fmt.aprintf("%s/%s", name, sf.name, allocator = context.allocator)
 					export_zip_add(&z, sub, sf.name, rel, &names)
 					delete(rel)
 				}

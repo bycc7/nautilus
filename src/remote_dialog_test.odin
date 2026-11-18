@@ -484,7 +484,6 @@ remote_dialog_export_progress_elides :: proc(t: ^testing.T) {
 // download_dialog_state builds the state a finished export leaves behind.
 @(private)
 download_dialog_state :: proc(s: ^App_State, zip: string) {
-	s.export.folder = strings.clone("C:/Downloads/study")
 	s.export.zip_path = strings.clone(zip)
 	s.export.result = strings.clone(fmt.aprintf("已保存 %s", zip))
 }
