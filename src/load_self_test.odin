@@ -167,37 +167,65 @@ load_self_test :: proc(link: string) -> int {
 		fmt.printfln("status %s", line)
 	}
 
-	// Click a second series that has not finished streaming — the reported
-	// flow: series 1 is playing, the user clicks a later series, the sidebar
-	// cursor loops on it while the pane keeps series 1's image.
+	// Click a second series while the first is still streaming — the
+	// reported flow: series 1 is playing, the user clicks a later series,
+	// the pane keeps series 1's image. Do this BEFORE the study drains, or
+	// the cache already holds S2 and the click proves nothing.
 	if len(s.tree.studies) > 0 && len(s.tree.studies[0].series) > 1 {
 		row := -1
 		for r, i in s.rows {
 			if r.kind == .Series && r.series == 1 do row = i
 		}
 		if row >= 0 {
+			before := s.remote.fetched
 			s, _ = update(s, Msg{kind = .Select_Row, row = row})
-			s, _ = update(s, Msg{kind = .Toggle_Cine})
-			got_s2 := false
+			// No playback: the click alone must switch the image.
+			switched := false
 			deadline = time.tick_now()
 			for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 8000 {
-				s, _ = update(s, Msg{kind = .Cine_Tick})
 				s, _ = update(s, Msg{kind = .Remote_Poll})
 				if f := s.vframes[s.active_vp]; f != nil &&
 				   strings.contains(f.key.file, "/S2/") {
-					got_s2 = true
+					switched = true
 					break
 				}
 				time.sleep(2 * time.Millisecond)
 			}
-			if !got_s2 {
+			if !switched {
 				fmt.eprintfln("FAIL  点击未加载完的序列后窗格没有切换（仍是 %s）",
 					s.vframes[s.active_vp] != nil ? s.vframes[s.active_vp].key.file : "<nil>")
 				return 1
 			}
-			fmt.printfln("click  切换到 %s（已取 %d/%d）",
-				s.vframes[s.active_vp].key.file, s.remote.fetched, s.remote.total)
+			fmt.printfln("click  点击切换到 %s（点击前已取 %d/%d）",
+				s.vframes[s.active_vp].key.file, before, s.remote.total)
+
+			// Playback on the new series must keep it moving. It may already
+			// be running from the phase above; only start it when it is off,
+			// or the toggle would STOP it.
+			if !s.cine.playing do s, _ = update(s, Msg{kind = .Toggle_Cine})
+			seen := make(map[string]bool)
+			deadline = time.tick_now()
+			for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 8000 {
+				s, _ = update(s, Msg{kind = .Cine_Tick})
+				s, _ = update(s, Msg{kind = .Remote_Poll})
+				if f := s.vframes[s.active_vp]; f != nil do seen[f.key.file] = true
+				if len(seen) >= 3 do break
+				time.sleep(2 * time.Millisecond)
+			}
+			if len(seen) < 3 {
+				fmt.eprintfln("FAIL  切换到新序列后播放不动（只显示了 %d 个不同帧）", len(seen))
+				return 1
+			}
+			fmt.printfln("play   新序列播放 %d 个不同帧", len(seen))
 		}
+	}
+
+	// Drain the rest so the counters are final.
+	deadline = time.tick_now()
+	for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 20000 {
+		s, _ = update(s, Msg{kind = .Remote_Poll})
+		if !remote_needs_poll(s) do break
+		time.sleep(2 * time.Millisecond)
 	}
 
 	fmt.println("LOAD SELF-TEST OK")
