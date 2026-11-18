@@ -39,6 +39,18 @@ Fake_Pacs_Conn :: struct {
 }
 
 fake_pacs_serve_conn :: proc(t: ^thread.Thread) {
+	// A fresh thread's default context has no temp allocator, and every
+	// `fmt.aprintf`/builder below needs one. Without this the response header
+	// was built from uninitialised state and arrived truncated (a 430-byte
+	// index became 364 on the wire).
+	context = runtime.default_context()
+	arena: mem.Arena
+	mem.arena_init(&arena, make([]byte, 64 * 1024, runtime.default_allocator()))
+	context.temp_allocator = mem.arena_allocator(&arena)
+	defer {
+		mem.arena_free_all(&arena)
+		delete(arena.data, runtime.default_allocator())
+	}
 	cc := cast(^Fake_Pacs_Conn)t.data
 	defer free(cc)
 	buf: [8192]u8
