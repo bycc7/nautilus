@@ -92,6 +92,12 @@ App_State :: struct {
 	// it does. Without it, pressing 下载 on a link that was never loaded did
 	// nothing at all.
 	export_pending: bool,
+	// export_target_override sends the archive somewhere other than the
+	// user's Downloads folder. Tests set it on their own state; the app
+	// leaves it empty. It lives here rather than in a package global because
+	// tests run concurrently — a shared value let one test's teardown
+	// redirect another test's export into the real Downloads folder.
+	export_target_override: string,
 	err:        string,
 	// last_dir is the directory of the most recent successful open; the
 	// file dialog starts there instead of the home directory, which

@@ -71,9 +71,7 @@ export_writes_the_study_folder_and_a_zip :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 	testing.expect(t, os.make_directory(dir) == nil || os.exists(dir))
 
-	old_dir := export_override_dir
-	export_override_dir = dir
-	defer export_override_dir = old_dir
+	s.export_target_override = dir
 
 	testing.expectf(t, export_start(&s), "the export must start")
 

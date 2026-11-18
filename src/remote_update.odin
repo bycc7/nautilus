@@ -97,11 +97,27 @@ remote_install_index :: proc(s: ^App_State, study: ^remote.Study_Index) {
 	dlg.status = ""
 	dlg.open = false
 	set_status(s, fmt.aprintf("远端检查：%s · %d 帧", study.study_desc, s.remote.total))
+}
 
-	// A 下载 pressed before the link was loaded queued itself here: the
-	// study and its session exist from this line on, which is the earliest
-	// moment an export can start. The dialog was closed above so the export
-	// reports through the status bar, not a modal the user already left.
+// remote_adopt_for_export takes the index and promotes the session WITHOUT
+// touching the viewer: no tree, no rows, no pane binding, no frame queue, and
+// the dialog stays open so its progress line stays visible.
+//
+// 下载 used to route through `remote_install_index`, so exporting a link the
+// user had not opened silently replaced whatever was on screen with the
+// downloaded study and closed the dialog under them.
+remote_adopt_for_export :: proc(s: ^App_State, study: ^remote.Study_Index) {
+	remote_close_session(s)
+	s.remote.session = s.remote.loading
+	s.remote.loading = nil
+	s.remote.index = study
+
+	// The export walks the index, not the tree; these counters belong to
+	// streaming, which is not happening here.
+	s.remote.total = 0
+	for rs in study.series do s.remote.total += len(rs.images)
+	s.remote.fetched = 0
+
 	export_pending_after_install(s)
 }
 
@@ -144,7 +160,16 @@ remote_pump :: proc(s: ^App_State) {
 			#partial switch ev.kind {
 			case .Index_Ready:
 				if s.remote.loading == h {
-					remote_install_index(s, ev.study)
+					// 下载 and 加载 share the index request but not the
+					// outcome. 加载 replaces what is on screen; 下载 only
+					// needs the index plus a session to fetch through, and
+					// must leave the sidebar, the panes and the dialog
+					// exactly as they were.
+					if s.export_pending {
+						remote_adopt_for_export(s, ev.study)
+					} else {
+						remote_install_index(s, ev.study)
+					}
 				} else if ev.study != nil {
 					remote.free_study(ev.study)
 				}

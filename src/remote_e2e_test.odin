@@ -64,9 +64,22 @@ fake_pacs_serve_conn :: proc(t: ^thread.Thread) {
 		body = cc.pacs.dicom
 	}
 	head := fmt.aprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(body))
-	_, _ = net.send_tcp(cc.client, transmute([]u8)head)
-	_, _ = net.send_tcp(cc.client, body)
+	// `send_tcp` may accept fewer bytes than offered; a single call then
+	// truncates the response and the client sees a short body (a 430-byte
+	// index arriving as 364). Send until the buffer is drained.
+	fake_pacs_send_all(cc.client, transmute([]u8)head)
+	fake_pacs_send_all(cc.client, body)
 	net.close(cc.client)
+}
+
+@(private)
+fake_pacs_send_all :: proc(sock: net.TCP_Socket, data: []u8) {
+	sent := 0
+	for sent < len(data) {
+		n, err := net.send_tcp(sock, data[sent:])
+		if err != nil || n <= 0 do return
+		sent += n
+	}
 }
 
 fake_pacs_run :: proc(t: ^thread.Thread) {

@@ -7,6 +7,7 @@ package nautilus
 // the keyboard being taken from the previous owner, and the load flow.
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -500,7 +501,7 @@ download_without_a_loaded_link_uses_the_typed_one :: proc(t: ^testing.T) {
 	// A real localhost PACS: the point is that 下载 loads the pasted link,
 	// so the link has to be loadable.
 	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
-	pacs := fake_pacs_start(fake_pacs_index(2), dicom, 49901)
+	pacs := fake_pacs_start(strings.clone(fake_pacs_index(2)), dicom, 49901)
 	defer fake_pacs_stop(pacs)
 
 	s.remote.dialog.open = true
@@ -517,13 +518,15 @@ download_without_a_loaded_link_uses_the_typed_one :: proc(t: ^testing.T) {
 		"the pasted link must start loading (err=%q busy=%v pending=%v)",
 		s.remote.dialog.err, s.remote.dialog.busy, s.export_pending)
 
-	// Pump the load to completion: the queued export must start by itself.
+	// Pump the load to completion: the queued export must start by itself,
+	// and it must NOT install the study — 下载 fetches, 加载 displays.
 	export_test_wait(&s, 600)
-	testing.expectf(t, s.has_tree, "the index must install")
+	testing.expectf(t, !s.has_tree,
+		"下载 must not install the study it is only exporting")
 	testing.expectf(t, s.export_pending == false,
-		"the queued export must be released once the index installs")
+		"the queued export must be released once the index arrives")
 	testing.expectf(t, s.export_job != nil || s.export.result != "" || s.export.done > 0,
-		"the export must start after the load (done=%d err=%q)", s.export.done, s.export.err)
+		"the export must start after the index (done=%d err=%q)", s.export.done, s.export.err)
 }
 
 @(test)
@@ -650,7 +653,7 @@ a_failed_load_lets_the_next_download_try_again :: proc(t: ^testing.T) {
 	// A reachable PACS: the retry must actually start a load, so the link has
 	// to parse and dial.
 	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
-	pacs := fake_pacs_start(fake_pacs_index(2), dicom, 49941)
+	pacs := fake_pacs_start(strings.clone(fake_pacs_index(2)), dicom, 49941)
 	defer fake_pacs_stop(pacs)
 
 	s.remote.dialog.open = true
@@ -708,4 +711,88 @@ a_pending_download_shows_its_progress :: proc(t: ^testing.T) {
 	shown, ok := remote_dialog_find_text(root, "正在读取索引")
 	testing.expectf(t, ok, "the dialog must show the pending download too")
 	_ = shown
+}
+
+// ---------------------------------------------------------------------------
+// 下载 must not behave like 加载.
+//
+// Reported: pressing 下载 on a fresh link closed the dialog and put the study
+// on screen. A download only needs the index and a session to fetch through —
+// building the sidebar, binding the panes and queueing frames is what 加载 is
+// for, and doing it as a side effect of exporting hijacked the viewer.
+
+@(test)
+download_of_a_fresh_link_leaves_the_viewer_alone :: proc(t: ^testing.T) {
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(strings.clone(fake_pacs_index(2)), dicom, 49951)
+	defer fake_pacs_stop(pacs)
+
+	// Keep the archive out of the real Downloads folder.
+	dir := "dl_test_a"
+	_ = os.remove_all(dir)
+	testing.expect(t, os.make_directory(dir) == nil || os.exists(dir))
+	defer os.remove_all(dir)
+
+	s := remote_e2e_state(8)
+	s.export_target_override = dir
+	defer state_destroy(&s)
+
+	// Nothing is open yet: no tree, no pane, dialog up.
+	testing.expectf(t, !s.has_tree, "precondition: no study on screen")
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	export_test_wait(&s, 900)
+
+	testing.expectf(t, s.export.err == "", "export failed: %s", s.export.err)
+	testing.expectf(t, s.export.zip_path != "", "the export must produce a zip")
+	testing.expectf(t, !s.has_tree,
+		"下载 must not build the sidebar tree (that is 加载's job)")
+	testing.expectf(t, s.vframes[s.active_vp] == nil,
+		"下载 must not put a frame in the pane")
+	testing.expectf(t, s.remote.dialog.open,
+		"下载 must leave the dialog open so its progress stays visible")
+}
+
+@(test)
+download_does_not_disturb_a_study_already_on_screen :: proc(t: ^testing.T) {
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(strings.clone(fake_pacs_index(2)), dicom, 49971)
+	defer fake_pacs_stop(pacs)
+
+	// Keep the archive out of the real Downloads folder.
+	dir := "dl_test_b"
+	_ = os.remove_all(dir)
+	testing.expect(t, os.make_directory(dir) == nil || os.exists(dir))
+	defer os.remove_all(dir)
+
+	s := remote_e2e_state(8)
+	s.export_target_override = dir
+	defer state_destroy(&s)
+	export_test_load(t, &s, pacs) // 加载: tree + pane exist
+
+	// Re-open the dialog on the same link and export.
+	s.remote.dialog.open = true
+	before_rows := len(s.rows)
+	before_total := s.remote.total
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+	export_test_wait(&s, 900)
+
+	testing.expectf(t, s.export.err == "", "export failed: %s", s.export.err)
+	testing.expectf(t, s.has_tree, "the study on screen must stay")
+	testing.expectf(t, len(s.rows) == before_rows,
+		"the sidebar must not be rebuilt: %d rows before, %d after", before_rows, len(s.rows))
+	testing.expectf(t, s.remote.total == before_total,
+		"the frame count must not change: %d before, %d after", before_total, s.remote.total)
+	testing.expectf(t, s.remote.dialog.open,
+		"下载 must leave the dialog open")
 }

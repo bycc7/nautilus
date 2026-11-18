@@ -19,9 +19,6 @@ import "core:sync"
 import "core:thread"
 import remote "remote"
 
-// export_override_dir sends the output somewhere other than the user's
-// Downloads folder. Tests set it; the app leaves it empty.
-export_override_dir: string
 
 // Export_State is what the dialog renders.
 Export_State :: struct {
@@ -78,8 +75,11 @@ export_start :: proc(s: ^App_State) -> bool {
 	// heap, with the allocator spelled out on both sides: the tracker reports
 	// a mismatched pair as a bad free (and a mismatched free faults outright
 	// outside the tracker).
-	if export_override_dir != "" {
-		job.target = strings.clone(export_override_dir, runtime.default_allocator())
+	// Per-state, not a package global: tests run concurrently and a shared
+	// override let one test's teardown send another test's archive to the
+	// user's real Downloads folder.
+	if s.export_target_override != "" {
+		job.target = strings.clone(s.export_target_override, runtime.default_allocator())
 	} else {
 		job.target = export_target_dir(runtime.default_allocator())
 	}
