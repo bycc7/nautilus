@@ -135,3 +135,78 @@ test_render_dataset_window :: proc (t: ^testing.T) {
 	testing.expect_value(t, c, f64(50))
 	testing.expect_value(t, w, f64(100))
 }
+
+// A colour frame whose samples are YCbCr must come out as RGB. The decoder
+// deliberately leaves YCbCr alone (libjpeg's output colour space), so
+// `render_rgb8` owes the BT.601 conversion for every YBR photometric value.
+//
+// Skipping it is not a colour cast: the chroma bytes sit near 0x80, so a
+// near-neutral dark frame renders as a bright cyan-green image with a
+// collapsed red channel.
+@(test)
+test_render_rgb8_converts_ybr_to_rgb :: proc (t: ^testing.T) {
+	// Y=0, Cb=Cr=128 (neutral, black). BT.601: R=G=B=0.
+	src := [3]u8{0, 128, 128}
+	dst: [3]u8
+	info := render_info(1, 1, 3, 8)
+	info.photometric = .YBR_FULL_422
+	testing.expect(t, render_rgb8(info, src[:], dst[:], Render_Options{}))
+	testing.expectf(t, dst == [3]u8{0, 0, 0},
+		"neutral chroma at Y=0 must be black, got %v", dst)
+
+	// A pure red pixel: Y=76, Cb=85, Cr=255 -> (255, 0, 0) +- rounding.
+	src2 := [3]u8{76, 85, 255}
+	dst2: [3]u8
+	testing.expect(t, render_rgb8(info, src2[:], dst2[:], Render_Options{}))
+	testing.expectf(t, dst2[0] > 240 && dst2[1] < 20 && dst2[2] < 20,
+		"Y=76 Cb=85 Cr=255 must be red, got %v", dst2)
+
+	// RGB is untouched: no matrix for a frame that says RGB.
+	src3 := [3]u8{1, 2, 3}
+	dst3: [3]u8
+	info_rgb := render_info(1, 1, 3, 8)
+	info_rgb.photometric = .RGB
+	testing.expect(t, render_rgb8(info_rgb, src3[:], dst3[:], Render_Options{}))
+	testing.expect(t, dst3 == src3)
+}
+
+// The VOI window is a LUMA window (PS3.3 C.11.2.1.2). Applying it to Cb/Cr
+// rescales the chroma toward mid-range, so the matrix then invents colour
+// that was never in the frame.
+@(test)
+test_render_rgb8_ybr_window_touches_only_luma :: proc (t: ^testing.T) {
+	// Two neutral pixels, Y=0 and Y=100, chroma neutral.
+	src := [6]u8{0, 128, 128, 100, 128, 128}
+	dst: [6]u8
+	info := render_info(1, 2, 3, 8)
+	info.photometric = .YBR_FULL
+
+	// A window that maps Y=0..100 onto 0..255.
+	opts := Render_Options{center = 50, width = 101, valid_window = true}
+	testing.expect(t, render_rgb8(info, src[:], dst[:], opts))
+
+	// Neutral chroma must stay neutral: R == G == B for both pixels.
+	for p in 0 ..< 2 {
+		r, g, b := dst[p * 3 + 0], dst[p * 3 + 1], dst[p * 3 + 2]
+		testing.expectf(t, r == g && g == b,
+			"neutral chroma must stay grey after windowing, pixel %d = %d/%d/%d", p, r, g, b)
+	}
+	testing.expectf(t, dst[0] < 10, "Y=0 must map dark, got %d", dst[0])
+	testing.expectf(t, dst[3] > 245, "Y=100 must map bright, got %d", dst[3])
+}
+
+// Native YBR_FULL_422 packs one CbCr pair per two pixels. Expanding it must
+// produce one RGB triple per pixel, not treat the packed bytes as triples.
+@(test)
+test_render_rgb8_native_422_expands :: proc (t: ^testing.T) {
+	src := [4]u8{100, 100, 128, 128} // two neutral pixels at Y=100
+	dst: [6]u8
+	info := render_info(1, 2, 3, 8)
+	info.photometric = .YBR_FULL_422
+	info.subsampled_422 = true
+	info.frame_bytes = 4
+
+	testing.expect(t, render_rgb8(info, src[:], dst[:], Render_Options{}))
+	testing.expectf(t, dst == [6]u8{100, 100, 100, 100, 100, 100},
+		"neutral 4:2:2 must expand to grey, got %v", dst)
+}
