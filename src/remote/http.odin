@@ -42,7 +42,7 @@ header_value :: proc(headers: [][2]string, name: string) -> string {
 // A short Content-Length body is Truncated rather than accepted: handing a
 // partial .dcm to the parser would surface as a mysterious decode error
 // instead of "the download was cut".
-parse_response :: proc(raw: []u8) -> (res: Http_Response, err: Http_Error) {
+parse_response :: proc(raw: []u8, allocator := context.allocator) -> (res: Http_Response, err: Http_Error) {
 	head_end := find_double_crlf(raw)
 	if head_end < 0 do return {}, .Bad_Status_Line
 	head := string(raw[:head_end])
@@ -72,7 +72,12 @@ parse_response :: proc(raw: []u8) -> (res: Http_Response, err: Http_Error) {
 			}
 			name := strings.trim_space(line[:colon])
 			val := strings.trim_space(line[colon + 1:])
-			append(&headers, [2]string{strings.to_lower(name, context.temp_allocator), val})
+			// Header names are freed by whoever frees the response, so they
+			// must come from the same allocator as `headers` itself. Handing
+			// out a temp-allocated name and deleting the slice on the heap
+			// is a free of a pointer the heap never issued — on a worker
+			// thread it faults immediately.
+			append(&headers, [2]string{strings.to_lower(name, allocator), val})
 		}
 	}
 	res.headers = headers[:]
@@ -219,7 +224,19 @@ http_get :: proc(host, path: string, headers: []Header,
 		delete(buf)
 		return {}, .Recv
 	}
-	return parse_response(buf[:])
+	parsed, perr := parse_response(buf[:], allocator)
+	// `res.body` slices `buf`; the caller owns the body and frees it, so it
+	// must be its own allocation. Handing out a slice of the read buffer
+	// made the caller free a pointer the heap never issued — an immediate
+	// fault on a worker thread, and a silent heap corruption on the main
+	// one.
+	if parsed.body != nil {
+		owned := make([]u8, len(parsed.body), allocator)
+		copy(owned, parsed.body)
+		parsed.body = owned
+	}
+	delete(buf)
+	return parsed, perr
 }
 
 Header :: struct {

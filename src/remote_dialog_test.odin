@@ -305,3 +305,84 @@ remote_index_ready_installs_the_sidebar :: proc(t: ^testing.T) {
 	testing.expectf(t, !remote_needs_poll(s),
 		"a study with no series left to fetch needs no polling")
 }
+
+// ---------------------------------------------------------------------------
+// Download button.
+//
+// The dialog is the only place the export is reachable, so the button and the
+// Msg it produces are the seam that decides whether the feature exists at all.
+
+// remote_dialog_click presses and releases one of the dialog's buttons and
+// returns the Msgs the click produced.
+@(private)
+remote_dialog_click :: proc(f: ^Remote_Dialog_Fixture, raw_id: rl.Widget_ID) -> []Msg {
+	id := raw_id | rl.WIDGET_ID_EXPLICIT_BIT
+	area := rl.Rect{0, 0, 60, 26}
+
+	f.ws.states[id] = rl.Widget_State{
+		kind = .Click_Zone, last_rect = area, last_frame = f.ws.frame,
+	}
+	f.input = rl.Input{}
+	f.input.mouse_pos = {30, 13}
+	f.input.mouse_pressed[.Left] = true
+	f.input.mouse_buttons[.Left] = true
+	f.input.mouse_click_count[.Left] = 1
+
+	rl.widget_store_frame_reset(&f.ws)
+	f.ws.states[id] = rl.Widget_State{
+		kind = .Click_Zone, last_rect = area, last_frame = f.ws.frame,
+	}
+	clear(&f.msgs)
+	remote_dialog_view(&f.ctx, &f.state,
+		Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear})
+
+	rl.widget_store_frame_reset(&f.ws)
+	f.input = rl.Input{}
+	f.input.mouse_pos = {30, 13}
+	f.input.mouse_released[.Left] = true
+	remote_dialog_view(&f.ctx, &f.state,
+		Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear})
+
+	out := make([]Msg, len(f.msgs), context.temp_allocator)
+	copy(out, f.msgs[:])
+	clear(&f.msgs)
+	return out
+}
+
+@(test)
+remote_dialog_download_button_starts_the_export :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	// A study is loaded, so the download button has something to export.
+	f.state.remote.dialog.open = true
+	f.state.has_tree = true
+	f.state.remote.total = 3
+
+	msgs := remote_dialog_click(&f, REMOTE_DOWNLOAD_ID)
+	defer delete(msgs)
+
+	found := false
+	for m in msgs do if m.kind == .Remote_Download do found = true
+	testing.expectf(t, found, "the download button must send Remote_Download")
+}
+
+@(test)
+remote_dialog_download_button_is_hidden_while_busy :: proc(t: ^testing.T) {
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+
+	f.state.remote.dialog.open = true
+	f.state.remote.dialog.busy = true
+	f.state.has_tree = true
+
+	msgs := remote_dialog_click(&f, REMOTE_DOWNLOAD_ID)
+	defer delete(msgs)
+
+	for m in msgs {
+		testing.expectf(t, m.kind != .Remote_Download,
+			"a busy dialog must not start a second export")
+	}
+}

@@ -103,6 +103,8 @@ parse_index :: proc(raw: []u8, allocator := context.allocator) -> (idx: Study_In
 		return a.number - b.number
 	})
 	idx.series = series[:]
+	idx.raw = make([]u8, len(raw), allocator)
+	copy(idx.raw, raw)
 	return idx, .None
 }
 

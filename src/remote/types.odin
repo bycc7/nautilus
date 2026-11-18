@@ -61,6 +61,11 @@ Study_Index :: struct {
 	study_date:   string,
 	accession:    string,
 	series:       []Remote_Series,
+	// raw is the index response exactly as the server sent it. The export
+	// writes it to studyIndex.json verbatim: re-serialising the parsed
+	// fields would drop every key this parser does not use, and the
+	// hospital's payload is what a support engineer needs to see.
+	raw:          []u8,
 }
 
 Remote_Series :: struct {

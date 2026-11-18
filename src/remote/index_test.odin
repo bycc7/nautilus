@@ -116,3 +116,24 @@ non_200_code_is_reported_with_the_server_message :: proc(t: ^testing.T) {
 	_, err = parse_index(garbage_bytes(), context.temp_allocator)
 	testing.expect_value(t, err, Index_Error.Malformed)
 }
+
+// The export writes the index response to studyIndex.json verbatim: the
+// server's own JSON, not a re-serialisation of the fields this parser keeps
+// (which drops everything it has no use for — pat/pid, printState, and the
+// rest of the hospital's payload).
+@(test)
+index_keeps_the_response_bytes :: proc(t: ^testing.T) {
+	tmp := INDEX_JSON
+	raw: []u8 = transmute([]u8)tmp
+	idx, err := parse_index(raw)
+	defer free_study(&idx)
+
+	testing.expect_value(t, err, Index_Error.None)
+	testing.expectf(t, idx.raw != nil, "the parsed index must keep the response body")
+	testing.expect_value(t, string(idx.raw), INDEX_JSON)
+
+	// Owned, not an alias of the caller's buffer: the session frees its
+	// connection buffer the moment the index is routed.
+	testing.expectf(t, raw_data(idx.raw) != raw_data(raw),
+		"the body must be copied out of the caller's buffer")
+}

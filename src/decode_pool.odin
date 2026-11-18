@@ -261,7 +261,10 @@ decode_pool_shutdown :: proc(p: ^Decode_Pool) {
 // this is the smallest correct shared allocator for cross-thread results.
 @(private)
 Locking_Allocator :: struct {
-	lock: sync.Mutex,
+	// lock is a POINTER: the wrapper must serialize with every other user
+	// of the same heap, including the main thread. Copying the mutex gave
+	// each wrapper its own lock, which protected nothing outside the pool.
+	lock: ^sync.Mutex,
 	base: runtime.Allocator,
 }
 
@@ -275,14 +278,14 @@ locking_alloc_proc :: proc(
 	loc := #caller_location,
 ) -> ([]byte, runtime.Allocator_Error) {
 	l := cast(^Locking_Allocator) data
-	sync.lock(&l.lock)
-	defer sync.unlock(&l.lock)
+	sync.lock(l.lock)
+	defer sync.unlock(l.lock)
 	return l.base.procedure(l.base.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
 locking_allocator :: proc(lock: ^sync.Mutex, base: runtime.Allocator) -> runtime.Allocator {
 	la := new(Locking_Allocator)
-	la.lock = lock^
+	la.lock = lock
 	la.base = base
 	return runtime.Allocator{
 		procedure = locking_alloc_proc,

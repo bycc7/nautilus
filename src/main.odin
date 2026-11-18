@@ -116,7 +116,7 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 	// left — an index in flight, queued frames, or bytes still to step — or
 	// the dialog's Load and the frame stream both stall after the first
 	// event (the app repaints every frame, so this is one cheap poll/frame).
-	if remote_needs_poll(s) {
+	if remote_needs_poll(s) || export_running(s) {
 		rl.send(ctx, Msg{kind = .Remote_Poll})
 	}
 
@@ -192,7 +192,8 @@ view :: proc(s: App_State, ctx: ^rl.Ctx(Msg)) -> rl.View {
 		mid,
 		bot,
 		remote_dialog_view(ctx, &toolbar_state,
-			Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear}),
+			Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear},
+			Msg{kind = .Remote_Download}),
 		width = 0,
 		height = 0,
 		padding = 0,

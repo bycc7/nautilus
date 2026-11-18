@@ -468,6 +468,7 @@ find_series :: proc(study: ^Study_Index, uid: string) -> ^Remote_Series {
 }
 
 free_study :: proc(study: ^Study_Index) {
+	if study.raw != nil do delete(study.raw)
 	for &s in study.series {
 		delete(s.uid)
 		delete(s.modality)

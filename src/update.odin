@@ -60,6 +60,8 @@ Msg_Kind :: enum u8 {
 	Remote_Load,
 	Remote_Clear,
 	Remote_Poll,
+	// Remote_Download exports the loaded study to Downloads as a zip.
+	Remote_Download,
 	Noop,
 }
 
@@ -113,6 +115,17 @@ state_destroy :: proc(s: ^App_State) {
 	// converted from and any socket still open.
 	remote_close_all(s)
 	if s.remote.dialog.link != "" do delete(s.remote.dialog.link)
+	if s.export_job != nil {
+		// The worker may still be writing; wait for it before the process
+		// (and the index it borrows) goes away.
+		export_poll(s)
+		export_poll(s)
+	}
+	if s.export.label != "" do delete(s.export.label)
+	if s.export.result != "" do delete(s.export.result)
+	if s.export.err != "" do delete(s.export.err)
+	if s.export.folder != "" do delete(s.export.folder)
+	if s.export.zip_path != "" do delete(s.export.zip_path)
 	if s.path != "" do delete(s.path)
 	if s.last_dir != "" do delete(s.last_dir)
 	if s.err != "" do delete(s.err)
@@ -571,6 +584,16 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 
 	case .Remote_Poll:
 		remote_pump(&ns)
+		export_poll(&ns)
+
+	case .Remote_Download:
+		if export_start(&ns) {
+			set_status(&ns, "开始导出检查…")
+		} else if ns.export_job != nil {
+			set_status(&ns, "导出已在进行中")
+		} else {
+			set_status(&ns, "没有可导出的检查")
+		}
 
 	case .Handle_Drop:
 		// The path itself is already parked in `dropped_slot`.

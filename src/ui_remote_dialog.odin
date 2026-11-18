@@ -29,11 +29,12 @@ REMOTE_DIALOG_ID :: rl.Widget_ID(0x7C00)
 REMOTE_FIELD_ID :: rl.Widget_ID(0x7C01)
 REMOTE_CLEAR_ID :: rl.Widget_ID(0x7C02)
 REMOTE_LOAD_ID :: rl.Widget_ID(0x7C03)
+REMOTE_DOWNLOAD_ID :: rl.Widget_ID(0x7C04)
 
 // remote_dialog_view builds the modal. `on_load` fires on the button or
 // Enter, `on_clear` empties the field.
 remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
-	on_load: Msg, on_clear: Msg) -> rl.View {
+	on_load: Msg, on_clear: Msg, on_download := Msg{kind = .Remote_Download}) -> rl.View {
 	th := ctx.theme
 	// NOTE: no early return here. `dialog` must be BUILT every frame even
 	// when closed — it is the node that stamps the modal rect the input
@@ -96,8 +97,23 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 		width = 0, height = scl(24), cross_align = .Center,
 	)
 	if !s.remote.dialog.busy {
+		// 下载 exports the study that is already loaded: every frame as a
+		// .dcm under one folder per series, the index response as
+		// studyIndex.json, zipped into the user's Downloads folder. Disabled
+		// while an export runs so a second worker cannot fight the first
+		// over the same folder.
+		download_color := th.color.fg_muted
+		if s.has_tree && s.remote.index != nil && !s.export.active {
+			download_color = th.color.fg
+		}
 		actions = rl.row(
 			rl.flex(1, rl.spacer(0)),
+			rl.clickable(ctx, rl.row(
+				rl.text("下载", download_color, th.font.size_xs),
+				height = scl(26), padding = th.spacing.sm,
+				bg = th.color.surface, radius = th.radius.sm, cross_align = .Center,
+			), on_download, id = REMOTE_DOWNLOAD_ID, focusable = false,
+			   disabled = s.export.active),
 			rl.clickable(ctx, rl.row(
 				rl.text("清空", th.color.fg_muted, th.font.size_xs),
 				height = scl(26), padding = th.spacing.sm,
@@ -116,6 +132,16 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 	if s.remote.dialog.busy && s.remote.dialog.status != "" {
 		status = rl.text(s.remote.dialog.status, th.color.fg_muted, th.font.size_xs)
 	}
+	// Export progress and outcome share the status line: one dialog, one
+	// "what is happening now".
+	export_line := rl.spacer(0)
+	if s.export.active && s.export.label != "" {
+		export_line = rl.text(s.export.label, th.color.fg_muted, th.font.size_xs)
+	} else if s.export.result != "" {
+		export_line = rl.text(s.export.result, th.color.success, th.font.size_xs)
+	} else if s.export.err != "" {
+		export_line = rl.text(s.export.err, th.color.danger, th.font.size_xs)
+	}
 	err_line := rl.spacer(0)
 	if s.remote.dialog.err != "" {
 		err_line = rl.text(s.remote.dialog.err, th.color.danger, th.font.size_xs)
@@ -130,6 +156,7 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 		field,
 		rl.spacer(scl(4)),
 		status,
+		export_line,
 		err_line,
 		rl.spacer(scl(4)),
 		actions,

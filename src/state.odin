@@ -83,7 +83,11 @@ App_State :: struct {
 	// Remote study session (Ctrl+T). `session` is nil until a link loads;
 	// `index` mirrors what the bridge turned into `tree`.
 	remote: Remote_Session_State,
-	err:    string,
+	// export is the Ctrl+T download's progress and result; export_job is the
+	// running worker (nil when idle).
+	export:     Export_State,
+	export_job: ^Export_Job,
+	err:        string,
 	// last_dir is the directory of the most recent successful open; the
 	// file dialog starts there instead of the home directory, which
 	// usually holds no DICOM at all.
