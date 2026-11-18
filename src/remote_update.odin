@@ -156,6 +156,11 @@ remote_pump :: proc(s: ^App_State) {
 				dlg.err = strings.clone(ev.err)
 				remote.session_close(h)
 				s.remote.loading = nil
+				// A 下载 that armed itself on this load must not stay armed:
+				// with `export_pending` left true, every later click was
+				// refused as "正在下载，请等待当前导出完成" even though nothing
+				// was downloading — the reported first-click refusal.
+				s.export_pending = false
 				return
 			case:
 			}

@@ -609,3 +609,104 @@ download_is_refused_while_exporting :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(s.remote.dialog.err, "下载"),
 		"the dialog must explain the refusal: %q", s.remote.dialog.err)
 }
+
+@(test)
+a_failed_load_releases_the_pending_download :: proc(t: ^testing.T) {
+	// The reported screenshot: the very first 下载 says "正在下载，请等待
+	// 当前导出完成". The load it armed failed (unreachable host, expired
+	// token), and the failure branch cleared `busy` but not `export_pending`
+	// — so every later click believed an export was running.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.export_pending = true
+
+	// The state the pump sees one frame after the server refuses: the index
+	// is done, failed, and carries the reason.
+	h := new(remote.Session)
+	h.index_done = true
+	h.index_failed = true
+	h.index_err = strings.clone("无法连接服务器")
+	s.remote.loading = h
+	s.remote.dialog.busy = true
+
+	remote_pump(&s)
+
+	testing.expectf(t, s.export_pending == false,
+		"a failed load must release the queued download")
+	testing.expectf(t, s.remote.loading == nil, "the failed session must be closed")
+	testing.expectf(t, strings.contains(s.remote.dialog.err, "无法连接"),
+		"the dialog must show the load failure: %q", s.remote.dialog.err)
+}
+
+@(test)
+a_failed_load_lets_the_next_download_try_again :: proc(t: ^testing.T) {
+	// The user's second attempt must reach the load, not the refusal.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	// A reachable PACS: the retry must actually start a load, so the link has
+	// to parse and dial.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(fake_pacs_index(2), dicom, 49941)
+	defer fake_pacs_stop(pacs)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	h := new(remote.Session)
+	h.index_done = true
+	h.index_failed = true
+	h.index_err = strings.clone("无法连接服务器")
+	s.remote.loading = h
+	s.export_pending = true
+	remote_pump(&s)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	testing.expectf(t, !strings.contains(s.remote.dialog.err, "正在下载"),
+		"a retry must not be refused as already-downloading: %q", s.remote.dialog.err)
+	testing.expectf(t, s.export_pending || s.remote.loading != nil,
+		"the retry must arm the download and start its load again (pending=%v loading=%v err=%q)",
+		s.export_pending, s.remote.loading != nil, s.remote.dialog.err)
+}
+
+@(test)
+a_pending_download_shows_its_progress :: proc(t: ^testing.T) {
+	// The reported "没有进度": while a 下载 waits for its index, `active` is
+	// still false, so both the dialog line and the status bar rendered
+	// nothing at all — the click looked ignored until the download began.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.export_pending = true
+	s.export.label = strings.clone("正在读取索引… 0/40")
+
+	line := status_bar_export_line(&s)
+	testing.expectf(t, line != "", "the bar must show the pending download")
+	testing.expectf(t, strings.contains(line, "索引"),
+		"the bar must say the index is being read: %q", line)
+
+	// The dialog's own line has the same gate.
+	f: Remote_Dialog_Fixture
+	remote_dialog_fixture_init(&f)
+	defer remote_dialog_fixture_destroy(&f)
+	f.state.remote.dialog.open = true
+	f.state.export_pending = true
+	f.state.export.label = strings.clone("正在读取索引… 0/40")
+
+	rl.widget_store_frame_reset(&f.ws)
+	root := remote_dialog_view(&f.ctx, &f.state,
+		Msg{kind = .Remote_Load}, Msg{kind = .Remote_Clear})
+
+	shown, ok := remote_dialog_find_text(root, "正在读取索引")
+	testing.expectf(t, ok, "the dialog must show the pending download too")
+	_ = shown
+}

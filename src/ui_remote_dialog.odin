@@ -142,7 +142,7 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 	// image behind the dialog. Setting max_width instead would wrap the path
 	// into a paragraph, which is worse — this line must stay one line.
 	export_line := rl.spacer(0)
-	if s.export.active && s.export.label != "" {
+	if (s.export.active || s.export_pending) && s.export.label != "" {
 		export_line = rl.text(s.export.label, th.color.fg_muted, th.font.size_xs,
 			0, 0, .Ellipsis)
 	} else if s.export.result != "" {

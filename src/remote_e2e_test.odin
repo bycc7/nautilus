@@ -7,7 +7,9 @@ package nautilus
 // build, the frame install and the cache all run together, which is where the
 // "thumbnails appear but the pane stays empty" report lives.
 
+import "base:runtime"
 import "core:fmt"
+import "core:mem"
 import "core:net"
 import "core:os"
 import "core:path/filepath"

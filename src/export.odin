@@ -199,7 +199,10 @@ export_request :: proc(s: ^App_State) -> string {
 		s.export_pending = false
 		return s.remote.dialog.err
 	}
-	s.export.label = fmt.aprintf("正在读取索引… 0/%d", s.export.total)
+	// No denominator yet: the study's frame count is unknown until the index
+	// arrives, and "0/0" reads as a stalled download.
+	if s.export.label != "" do delete(s.export.label)
+	s.export.label = fmt.aprintf("正在读取索引…")
 	return ""
 }
 
@@ -208,7 +211,10 @@ export_request :: proc(s: ^App_State) -> string {
 // is the only place progress can stay visible for a long download. Empty when
 // no export is running or just finished.
 status_bar_export_line :: proc(s: ^App_State) -> string {
-	if s.export.active && s.export.label != "" {
+	// `export_pending` counts as running: a 下载 that is still reading its
+	// index has no `active` job yet, and gating on `active` alone left the
+	// bar blank while the click was being worked on ("没有进度").
+	if (s.export.active || s.export_pending) && s.export.label != "" {
 		return s.export.label
 	}
 	if s.export.result != "" {
