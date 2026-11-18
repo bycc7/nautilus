@@ -603,6 +603,9 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 			if ns.remote.dialog.err != "" do delete(ns.remote.dialog.err)
 			ns.remote.dialog.err = strings.clone(reason)
 		} else if ns.export_pending {
+			// Assign only. `App_State` crosses `update` by value, so two
+			// copies can hold this pointer; freeing it here (or when the
+			// request ends) is a double free.
 			ns.remote.dialog.status = "正在读取索引…"
 			ns.remote.dialog.busy = true
 		}

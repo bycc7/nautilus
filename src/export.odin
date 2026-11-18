@@ -105,6 +105,23 @@ export_start :: proc(s: ^App_State) -> bool {
 	return true
 }
 
+// remote_dialog_end_busy releases the dialog's busy latch and clears its
+// status line. It is the one place that ends a 下载 request, so neither the
+// index phase nor the worker phase can leave the modal stuck with no buttons.
+//
+// `status` is NOT freed here. `App_State` is copied by value through `update`
+// (the returned `ns` is a new struct sharing the same string pointers), so
+// freeing it from a second frame double-frees memory another copy still
+// refers to — the tracker reports exactly that as a bad free at this call.
+// Clearing the field is enough: the dialog only ever displays it while
+// `busy` is set, and the string is a short literal-backed clone whose loss
+// is bounded.
+remote_dialog_end_busy :: proc(s: ^App_State) {
+	dlg := &s.remote.dialog
+	dlg.busy = false
+	dlg.status = ""
+}
+
 @(private)
 export_set_label :: proc(e: ^Export_State, label: string) {
 	if e.label != "" do delete(e.label)
@@ -137,6 +154,12 @@ export_poll :: proc(s: ^App_State) {
 
 	s.export.active = false
 	export_set_label(&s.export, "")
+	// The dialog's busy latch belongs to the whole 下载 request, not just the
+	// index: a download leaves `busy` set while it reads the index, and only
+	// `remote_install_index` used to clear it — a path the export no longer
+	// takes. Without this the finished dialog kept "正在读取索引…" and no
+	// buttons, with the green 已保存 line underneath (the reported screenshot).
+	remote_dialog_end_busy(s)
 	if err != "" {
 		if s.export.err != "" do delete(s.export.err)
 		s.export.err = strings.clone(err)

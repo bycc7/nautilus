@@ -796,3 +796,74 @@ download_does_not_disturb_a_study_already_on_screen :: proc(t: ^testing.T) {
 	testing.expectf(t, s.remote.dialog.open,
 		"下载 must leave the dialog open")
 }
+
+@(test)
+a_finished_download_clears_the_busy_state :: proc(t: ^testing.T) {
+	// The reported screenshot: 下载 finished (the green 已保存 line is up) but
+	// the dialog still showed "正在读取索引…" and had no buttons. Only
+	// `remote_install_index` cleared `busy`, and the download path no longer
+	// goes through it.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(strings.clone(fake_pacs_index(2)), dicom, 49981)
+	defer fake_pacs_stop(pacs)
+
+	dir := "dl_test_c"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+
+	s := remote_e2e_state(8)
+	s.export_target_override = dir
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	export_test_wait(&s, 900)
+
+	testing.expectf(t, s.export.err == "", "export failed: %s", s.export.err)
+	testing.expectf(t, !s.remote.dialog.busy,
+		"a finished download must clear the busy state (status=%q)", s.remote.dialog.status)
+	testing.expectf(t, s.remote.dialog.status == "",
+		"the stale '正在读取索引…' must go: %q", s.remote.dialog.status)
+	testing.expectf(t, s.remote.loading == nil, "the loading slot must be released")
+}
+
+@(test)
+a_failed_export_clears_the_busy_state :: proc(t: ^testing.T) {
+	// The same latch on the failure path. A real failing export: the target
+	// directory is a path that cannot be created, so the worker reports
+	// "无法创建目录" and the dialog must hand the buttons back.
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := fake_pacs_start(strings.clone(fake_pacs_index(2)), dicom, 49991)
+	defer fake_pacs_stop(pacs)
+
+	s := remote_e2e_state(8)
+	// A file where the directory should be: make_directory_all fails.
+	blocker := "dl_test_blocker"
+	_ = os.remove_all(blocker)
+	_ = os.write_entire_file(blocker, []u8{'x'})
+	defer os.remove_all(blocker)
+	s.export_target_override = blocker
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+
+	export_test_wait(&s, 900)
+
+	testing.expectf(t, s.export.err != "", "the export must report its failure")
+	testing.expectf(t, !s.remote.dialog.busy,
+		"a failed download must release the busy latch (err=%q)", s.export.err)
+	testing.expectf(t, s.remote.dialog.status == "",
+		"the stale status must go: %q", s.remote.dialog.status)
+}
