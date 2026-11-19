@@ -34,7 +34,7 @@ gpu_probe_reports_success_on_this_machine :: proc(t: ^testing.T) {
 	// The test host has a working GPU; if it does not, the probe must still
 	// answer rather than hang or crash.
 	res := gpu_probe()
-	testing.expectf(t, res == .Ok || res == .No_Vulkan_Loader || res == .No_Vulkan_Device,
+	testing.expectf(t, res == .Ok || res == .No_Vulkan_Loader,
 		"probe returned %v", res)
 }
 

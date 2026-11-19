@@ -10,6 +10,7 @@ package nautilus
 // The probe answers "can this machine render at all?" so main can say why.
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import win32 "core:sys/windows"
 import vk "vendor:vulkan"
@@ -56,44 +57,28 @@ gpu_failure_message :: proc(res: Gpu_Probe) -> string {
 // before Skald creates anything. A failure here means renderer_init would
 // have failed too, and the user gets an explanation instead of silence.
 gpu_probe :: proc() -> Gpu_Probe {
-	// SDL owns loader discovery: Vulkan_LoadLibrary(nil) finds vulkan-1.dll
-	// the same way it will for the real window, and gives a clean yes/no
-	// instead of a nil procedure pointer.
-	if !sdl3.Vulkan_LoadLibrary(nil) do return .No_Vulkan_Loader
-	defer sdl3.Vulkan_UnloadLibrary()
-
-	// The loader is up; bind the global entry points through it. Passing the
-	// pointer SDL resolved is what Skald does too — `load_proc_addresses_global`
-	// dereferences it, so nil is not an option.
-	gp := sdl3.Vulkan_GetVkGetInstanceProcAddr()
-	if gp == nil do return .No_Vulkan_Loader
-	vk.load_proc_addresses_global(rawptr(gp))
-	if vk.CreateInstance == nil do return .No_Vulkan_Loader
-
-	app_info := vk.ApplicationInfo{
-		sType              = .APPLICATION_INFO,
-		pApplicationName   = "Nautilus",
-		applicationVersion = vk.MAKE_VERSION(0, 1, 0),
-		pEngineName        = "Nautilus",
-		engineVersion      = vk.MAKE_VERSION(0, 1, 0),
-		apiVersion         = vk.MAKE_API_VERSION(0, 1, 0, 0),
+	// Answers exactly one question: is there a Vulkan loader on this machine?
+	//
+	// That is the failure this app actually hit — a server board with no GPU
+	// driver installs no loader, and Skald then exits without a word. A
+	// deeper probe is not worth the risk: creating a Vulkan instance before
+	// Skald's own setup crashed the process (0xC0000005) on a machine WITH a
+	// working GPU, and the registry key older docs point at
+	// (SOFTWARE\Khronos\Vulkan\Drivers) no longer exists on current AMD
+	// drivers, so it reported a false failure.
+	//
+	// Skald's renderer_init still owns the authoritative check; if it fails
+	// with a loader present, the user gets a window-less exit as before — but
+	// the common case (no Vulkan at all) is now explained.
+	when ODIN_OS == .Windows {
+		name := win32.utf8_to_utf16("vulkan-1.dll", context.temp_allocator)
+		lib := win32.LoadLibraryW(cstring16(raw_data(name)))
+		if lib == nil do return .No_Vulkan_Loader
+		win32.FreeLibrary(lib)
+		return .Ok
+	} else {
+		return .Ok
 	}
-	create := vk.InstanceCreateInfo{
-		sType            = .INSTANCE_CREATE_INFO,
-		pApplicationInfo = &app_info,
-	}
-	instance: vk.Instance
-	if vk.CreateInstance(&create, nil, &instance) != .SUCCESS {
-		// The loader is there but will not give us an instance: from the
-		// user's point of view the runtime is unusable.
-		return .No_Vulkan_Loader
-	}
-	defer vk.DestroyInstance(instance, nil)
-
-	count: u32
-	if vk.EnumeratePhysicalDevices(instance, &count, nil) != .SUCCESS do return .No_Vulkan_Device
-	if count == 0 do return .No_Vulkan_Device
-	return .Ok
 }
 
 when ODIN_OS == .Windows {
