@@ -40,6 +40,9 @@ if not "%RC_CMD%"=="" (
   echo build: rc.exe not found, skipping the exe icon
 )
 
-%ODIN_CMD% build src -o:speed -out:%OUT% %RES_ARG% %*
+rem -subsystem:windows keeps Explorer from opening a console beside the
+rem window. The CLI modes attach to the parent console themselves (see
+rem cli_mode / windows_attach_parent_console in src/main.odin).
+%ODIN_CMD% build src -o:speed -subsystem:windows -out:%OUT% %RES_ARG% %*
 if errorlevel 1 exit /b 1
 endlocal

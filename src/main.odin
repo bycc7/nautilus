@@ -8,6 +8,7 @@ package nautilus
 import "core:fmt"
 import "core:os"
 import "core:c"
+import win32 "core:sys/windows"
 import "core:strings"
 import rl "../vendor/skald"
 import sdl3 "vendor:sdl3"
@@ -274,6 +275,14 @@ main :: proc() {
 	args := os.args
 	defer delete(args)
 
+	// The exe is a Windows GUI-subsystem binary so double-clicking it does not
+	// open a console beside the window. A GUI process starts with no console
+	// at all, so the CLI modes must attach to the parent's before printing —
+	// otherwise `--self-test` would write into nothing and look like a hang.
+	when ODIN_OS == .Windows {
+		if cli_mode(args) do windows_attach_parent_console()
+	}
+
 	// --self-test --dir <root>: scan a directory and report the tree.
 	if len(args) >= 4 && args[1] == "--self-test" && args[2] == "--dir" {
 		os.exit(self_test_dir(args[3]))
@@ -438,5 +447,27 @@ ensure_cjk_font :: proc(renderer: ^rl.Renderer) {
 		rl.font_add_fallback(renderer, rl.font_default(renderer), font)
 		fmt.eprintfln("cjk: loaded %s", path)
 		return
+	}
+}
+
+// cli_mode reports whether the invocation is one of the console modes: a run
+// that prints a result and exits, rather than opening the viewer.
+cli_mode :: proc(args: []string) -> bool {
+	if len(args) < 2 do return false
+	switch args[1] {
+	case "--self-test", "--load-self-test", "--remote-self-test",
+	     "--dump-tags", "--dump-rgba":
+		return true
+	}
+	return false
+}
+
+when ODIN_OS == .Windows {
+	// windows_attach_parent_console gives a GUI-subsystem process a stdout.
+	// ATTACH_PARENT_PROCESS (DWORD -1) borrows the console of whatever
+	// launched us (cmd, PowerShell, an IDE); if there is none — Explorer, a
+	// shortcut — there is nothing to attach to and the call fails harmlessly.
+	windows_attach_parent_console :: proc() {
+		win32.AttachConsole(transmute(win32.DWORD)u32(0xFFFFFFFF))
 	}
 }
