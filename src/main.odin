@@ -7,6 +7,7 @@ package nautilus
 
 import "core:fmt"
 import "core:os"
+import "core:c"
 import "core:strings"
 import rl "../vendor/skald"
 import sdl3 "vendor:sdl3"
@@ -333,6 +334,20 @@ main :: proc() {
 		update        = update,
 		view          = view,
 		on_key        = handle_key,
+		// The window icon. Skald hands over the live window before the
+		// render loop starts, which is the one moment SDL_SetWindowIcon can
+		// run without racing a swapchain.
+		on_window_open = proc(w: ^rl.Window) {
+			rgba, ok := app_icon_rgba()
+			if !ok do return
+			defer delete(rgba)
+			surface := sdl3.CreateSurfaceFrom(
+				c.int(APP_ICON_SIZE), c.int(APP_ICON_SIZE),
+				.RGBA32, raw_data(rgba), c.int(APP_ICON_SIZE * 4))
+			if surface == nil do return
+			defer sdl3.DestroySurface(surface)
+			sdl3.SetWindowIcon(w.handle, surface)
+		},
 	})
 }
 
