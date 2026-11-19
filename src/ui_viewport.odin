@@ -301,6 +301,38 @@ wl_hold_wanted :: proc(right_down, left_down, shift: bool, tool: Tool = .None) -
 	return left_down && !shift && tool == .None
 }
 
+// Pane_Edge is one side of a pane's frame: a filled bar `thickness` thick
+// along one edge of the pane rect. Pure data so the geometry is testable.
+Pane_Edge :: struct {
+	x, y, w, h: f32,
+	thickness:  int,
+}
+
+// pane_border_edges returns the four edges of a pane's frame.
+//
+// Every pane gets a frame — without one, a 2x2 layout reads as one picture
+// cut into quarters, and the boundary between two similar images is
+// invisible. The active pane keeps the highlight it already had; the others
+// get a hairline in the theme's border colour.
+//
+// `thickness` clamps to the rect: a 1 px pane cannot hold a 2 px edge, and
+// painting outside the pane would bleed into its neighbour.
+pane_border_edges :: proc(r: rl.Rect, active: bool, active_thickness: int) -> [4]Pane_Edge {
+	t := active ? active_thickness : 1
+	if t < 1 do t = 1
+	tf := f32(t)
+	if tf > r.w do tf = r.w
+	if tf > r.h do tf = r.h
+	ti := int(tf)
+	if ti < 1 do ti = 1
+	return {
+		{x = r.x, y = r.y, w = r.w, h = tf, thickness = ti},                    // top
+		{x = r.x, y = r.y + r.h - tf, w = r.w, h = tf, thickness = ti},         // bottom
+		{x = r.x, y = r.y, w = tf, h = r.h, thickness = ti},                    // left
+		{x = r.x + r.w - tf, y = r.y, w = tf, h = r.h, thickness = ti},         // right
+	}
+}
+
 // Pane_State is what one viewport panel should show. Pure so the
 // priority order (image > No Image > status text) is unit-tested.
 Pane_State :: enum u8 {
@@ -413,13 +445,12 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		}
 	}
 
-	// Outline the panel that keyboard and toolbar actions target.
-	if p.state.active {
-		edge := scl(2)
-		rl.draw_rect(painter.r, {b.x, b.y, b.w, edge}, th.color.primary)
-		rl.draw_rect(painter.r, {b.x, b.y + b.h - edge, b.w, edge}, th.color.primary)
-		rl.draw_rect(painter.r, {b.x, b.y, edge, b.h}, th.color.primary)
-		rl.draw_rect(painter.r, {b.x + b.w - edge, b.y, edge, b.h}, th.color.primary)
+	// Frame every pane: a hairline in the theme's border colour so adjacent
+	// panes read as separate pictures, and the 2 px highlight on the one that
+	// keyboard and toolbar actions target.
+	frame_color := p.state.active ? th.color.primary : th.color.border
+	for e in pane_border_edges(b, p.state.active, int(scl(2))) {
+		rl.draw_rect(painter.r, {e.x, e.y, e.w, e.h}, frame_color)
 	}
 
 	// Hover probe.
