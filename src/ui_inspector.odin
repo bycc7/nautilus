@@ -54,7 +54,7 @@ extract_tag_rows :: proc(doc: ^d.Document, allocator := context.allocator) -> []
 	defer delete(all)
 
 	for e in all {
-		kw := tag_keyword(e.tag)
+		kw := d.tag_keyword(e.tag)
 		// format_element_value owns the VR dispatch: sequence, encapsulated,
 		// numeric, text, then the byte count. Numeric VRs used to fall
 		// straight through to "<N bytes>", which is what made US/UL/SS/SL/

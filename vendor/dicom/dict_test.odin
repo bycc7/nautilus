@@ -32,6 +32,13 @@ test_dictionary_ordering_and_lookup :: proc(t: ^testing.T) {
 	testing.expect_value(t, lookup_vr(Tag{0x0009, 0x0010}), VR.LO)    // Private Creator
 	testing.expect_value(t, lookup_vr(Tag{0x0009, 0x1001}), VR.UN)    // Private Data
 	testing.expect_value(t, lookup_vr(Tag{0x6001, 0x3000}), VR.UN)    // Odd group 6001 is private, not Overlay
+
+	// PS3.5 6.2.2: only a PS3.6 dictionary entry may replace an Explicit-VR `UN`.
+	// The generic group-length heuristic is not a dictionary entry, so it must not
+	// turn a UN-encoded (gggg,0000) into UL (clinical PACS writes (00E1,0000) as UN).
+	testing.expect_value(t, dict_vr(Tag{0x0008, 0x0000}), VR.UN)
+	testing.expect_value(t, dict_vr(Tag{0x00E1, 0x0000}), VR.UN)
+	testing.expect_value(t, lookup_vr(Tag{0x00E1, 0x0000}), VR.UL) // heuristic stays for implicit VR
 }
 
 // Exhaustive agreement with pydicom's dictionary_VR() over every exact tag plus every
@@ -99,4 +106,15 @@ test_dictionary_exhaustive_pydicom_agreement :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, count, DICT_PROBE_COUNT)
 	testing.expectf(t, h == DICT_PROBE_FNV, "dictionary mismatch vs pydicom: fnv=0x%016X expected=0x%016X", h, DICT_PROBE_FNV)
+}
+
+@(test)
+test_tag_keyword :: proc(t: ^testing.T) {
+	// Exact entries, repeating-group masks, and the "" fallback for unknown/private tags.
+	testing.expect_value(t, tag_keyword(Tag{0x0010, 0x0010}), "PatientName")
+	testing.expect_value(t, tag_keyword(Tag{0x0028, 0x0010}), "Rows")
+	testing.expect_value(t, tag_keyword(Tag{0x6000, 0x0010}), "OverlayRows")   // 60xx mask
+	testing.expect_value(t, tag_keyword(Tag{0x0020, 0x3100}), "SourceImageIDs") // 0020,31xx mask
+	testing.expect_value(t, tag_keyword(Tag{0x0009, 0x1001}), "")
+	testing.expect_value(t, tag_keyword(Tag{0xFFFF, 0xFFFE}), "")
 }

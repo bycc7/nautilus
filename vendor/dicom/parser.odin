@@ -166,8 +166,8 @@ parse_dataset :: proc(
 		if un_implicit {
 			sub_ts.implicit_vr = true
 			sub_ts.order = .Little
-			if dict_vr := lookup_vr(tag); dict_vr != .UN {
-				vr = dict_vr
+			if std_vr := dict_vr(tag); std_vr != .UN {
+				vr = std_vr
 				vr_inferred_sq = (vr == .SQ)
 			}
 		}

@@ -990,6 +990,14 @@ jpeg_decode_codestream :: proc (cs: []u8, dst: []u8, info: JPEG_Image) -> JPEG_E
 	}
 	if !decoded || f.sof == 0 do return .Bad_Codestream
 
+	// The frame geometry comes from the JPEG header, the destination size from the dataset's
+	// Rows/Columns/SamplesPerPixel. A crafted or mismatched codestream would write past `dst`
+	// (fuzz hit exactly this: a 33708-byte buffer with a larger declared frame). Reject the
+	// mismatch instead of trusting either side.
+	if f.width != info.cols || f.height != info.rows || f.ncomp != info.samples {
+		return .Invalid_Image_Parameters
+	}
+
 	// Post-processing: lossless undifferencing, then upsample and interleave.
 	sample_mask := 0xFF if info.bytes_per_sample == 1 else 0xFFFF
 	// The entropy bit reader is created lazily where the scan starts; declared here

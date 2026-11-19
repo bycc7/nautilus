@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "threads": [
+    {
+      "id": "KBKQed1TQs",
+      "anchor": {
+        "blockId": "*",
+        "quote": "",
+        "submit": true,
+        "asks": [
+          "fetch-strategy"
+        ]
+      },
+      "status": "open",
+      "statusAt": "2026-11-17T06:16:08.964Z",
+      "statusBy": "human",
+      "messages": [
+        {
+          "id": "lBuQgJjd3i",
+          "author": "human",
+          "name": "bycc7",
+          "avatar": "/api/avatar/gravatar/a65d48d668bd0574f870de41f778e39ab5ed235a3cf4a73ccd37ce97282a9882",
+          "text": "Submitted the answers",
+          "at": "2026-11-17T06:16:08.964Z"
+        }
+      ]
+    },
+    {
+      "id": "Ae27HnJ9bg",
+      "anchor": {
+        "blockId": "ufwLv2R6",
+        "quote": "",
+        "ask": "fetch-strategy",
+        "note": true
+      },
+      "status": "open",
+      "statusAt": "2026-11-17T06:16:38.269Z",
+      "statusBy": "agent",
+      "messages": [
+        {
+          "id": "x0KyJrIzy4",
+          "author": "agent",
+          "name": "OMP",
+          "text": "采用：打开检查即并发拉全部，上限 6 条连接、可见帧优先；带宽紧张时把上限常量降到 2。§2.5 与 §5 已更新。",
+          "at": "2026-11-17T06:16:38.269Z"
+        }
+      ]
+    }
+  ]
+}

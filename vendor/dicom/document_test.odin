@@ -217,42 +217,29 @@ test_document_open_file_and_empty_file :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_document_open_opts_stops_before_pixel_data :: proc(t: ^testing.T) {
-	// Encapsulated buffer: PatientName-ish simple element first, then PixelData
-	// with an undefined-length fragment sequence (reuses the helpers above).
-	buf := init_dicom_preamble("1.2.840.10008.1.2.4.90")
+test_open_file_opts_stops_before_pixel_data :: proc(t: ^testing.T) {
+	// A header scan must not walk PixelData: parsing ends before the tag, `stopped` is set, and
+	// everything before it (Rows/Columns included) is present. Tag{} keeps full-parse behaviour,
+	// which is what every other caller relies on.
+	pixel := make([]u8, 4 * 4 * 2)
+	defer delete(pixel)
+	buf := build_native_pixel_file(4, 4, 1, 16, 0, .Little, "1.2.840.10008.1.2.1", pixel)
 	defer delete(buf)
-	put_tag(&buf, Tag{0x0010, 0x0010}, .Little)
-	append(&buf, 'P', 'N', 8, 0)
-	append(&buf, "DOE^JOHN")
-	put_tag(&buf, TAG_PIXEL_DATA, .Little)
-	append(&buf, 'O', 'B', 0, 0)
-	put_u32(&buf, UNDEFINED_LENGTH, .Little)
-	put_tag(&buf, TAG_ITEM, .Little)
-	put_u32(&buf, 4, .Little)
-	for _ in 0 ..< 4 do append(&buf, 0xFF)
-	put_tag(&buf, TAG_SEQ_DELIMITATION, .Little)
-	put_u32(&buf, 0, .Little)
 
 	doc: Document
 	document_init(&doc)
 	defer document_destroy(&doc)
 
-	// Early stop at PixelData: parse succeeds, PixelData element is absent,
-	// elements before it remain reachable, and no fragments were staged.
-	err := document_parse_buffer_opts(&doc, buf[:], TAG_PIXEL_DATA)
-	testing.expect_value(t, err, Parse_Error.None)
-	_, has_pixel := document_find(&doc, TAG_PIXEL_DATA)
-	testing.expect(t, !has_pixel, "PixelData must not be registered when stopped early")
-	name, has_name := document_find(&doc, Tag{0x0010, 0x0010})
-	testing.expect(t, has_name, "elements before the stop tag stay reachable")
-	testing.expect_value(t, string(document_value(&doc, name)), "DOE^JOHN")
-	testing.expect_value(t, len(doc.fragments), 0)
+	testing.expect_value(t, document_parse_buffer_opts(&doc, buf[:], TAG_PIXEL_DATA), Parse_Error.None)
+	testing.expect(t, doc.stopped, "header scan must report an early stop")
+	_, pixel_ok := document_find(&doc, TAG_PIXEL_DATA)
+	testing.expect(t, !pixel_ok, "PixelData must not be parsed")
+	_, rows_ok := document_find(&doc, Tag{0x0028, 0x0010})
+	testing.expect(t, rows_ok, "Rows must be present before the stop tag")
 
-	// Full parse of the same buffer through the plain entry point still
-	// registers PixelData (no behavior change for existing callers).
-	testing.expect_value(t, document_parse_buffer(&doc, buf[:]), Parse_Error.None)
-	pixel, has_pixel2 := document_find(&doc, TAG_PIXEL_DATA)
-	testing.expect(t, has_pixel2)
-	testing.expect(t, .Encapsulated in pixel.flags)
+	// Same buffer without the option parses to the end and keeps PixelData.
+	testing.expect_value(t, document_parse_buffer_opts(&doc, buf[:], Tag{}), Parse_Error.None)
+	testing.expect(t, !doc.stopped, "Tag{} must not stop early")
+	_, pixel_ok = document_find(&doc, TAG_PIXEL_DATA)
+	testing.expect(t, pixel_ok, "full parse must keep PixelData")
 }

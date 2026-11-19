@@ -1,0 +1,584 @@
+<doc>
+  <h1 id="0mkXY1VE">远程检查加载：设计规范 v2（待确认）</h1>
+  <p id="R7J5D36Z">v2 相对 v1 有三处变化：<b>图像改用实例 HTTP GET，不再用 WebSocket</b>；<b>打开检查即并发拉取</b>（不再是点击才拉）；<b>整个远模块封装成独立包</b>，对既有代码只留一个适配层。确认后保存到 <code>docs/ryugi/specs/2026-11-17-remote-study-load.md</code>。</p>
+  <h2 id="sovSi4uK">1. 目标与边界</h2>
+  <p id="oHBDDs82">在 Nautilus 里直接打开<b>远端 PACS 检查</b>：<code>Ctrl+T</code> 粘贴院方链接 → 拉索引 → 左侧建出患者/检查/序列/图像树 → <b>后台并发取图</b> → 解码上屏。与本地文件共用同一套显示管线、翻页与调窗交互。</p>
+  <table id="JX_ZGA38">
+    <tr>
+      <th>
+        <p>做</p>
+      </th>
+      <th>
+        <p>不做</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>两种链接解析；索引请求与建树；<b>实例 HTTP GET 取 DICOM</b>；有界并发拉取与优先级；与本地一致的翻页/调窗/测量；token 过期提示</p>
+      </td>
+      <td>
+        <p>https / wss（本机 Odin 无 TLS）；DIMSE C-FIND/C-MOVE；图像落盘缓存；报告回写（<code>printState</code> 等字段只读不用）</p>
+      </td>
+    </tr>
+  </table>
+  <p id="kPxnVyLU"><b>v2 删掉了 WebSocket</b>：实例 HTTP 接口能直接拿 <code>.dcm</code> 文件，比自写 RFC6455（握手、掩码、分片、控制帧）少几百行，还天然支持并发。你提的那个接口更简单，就按它做。</p>
+  <h2 id="aQ-aubsE">2. 接口契约</h2>
+  <h3 id="HEtud3EP">2.1 链接解析</h3>
+  <p id="k8ZxxhUG">两种链接参数集相同，只取 <code>?</code> 之后的 query：</p>
+  <table id="64DyRKKl">
+    <tr>
+      <th>
+        <p>参数</p>
+      </th>
+      <th>
+        <p>用途</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>studyUid</code></p>
+      </td>
+      <td>
+        <p>索引请求与实例路径</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>orgCode</code> / <code>systemCode</code> / <code>pacsType</code> / <code>token</code></p>
+      </td>
+      <td>
+        <p>四个请求头（实例路径里还要 orgCode / pacsType / systemCode）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>ip</code>（仅 <code>lwbsviewer://</code>）</p>
+      </td>
+      <td>
+        <p>主机名；<code>http://</code> 链接则用自身 host</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>userId</code> / <code>userName</code> / <code>purview</code> / …</p>
+      </td>
+      <td>
+        <p>不需要，忽略</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="z6jTPUWB">2.2 索引请求</h3>
+  <p id="4eo-7oas"><code>GET http://&lt;host&gt;/api/pacs-pic-storage-mgt/api/v1/study/json/index?studyUid=&lt;uid&gt;&amp;orgCode=&lt;…&gt;&amp;systemCode=&lt;…&gt;&amp;pacsType=&lt;…&gt;&amp;_ts=&lt;随机&gt;</code></p>
+  <p id="8zy01GyN">请求头：<code>OrgCode</code>、<code>SystemCode</code>、<code>Pacstype</code>、<code>Token</code>。</p>
+  <h3 id="LdqDYO-_">2.3 响应结构（按你给的样例）</h3>
+  <p id="BJ12q8xC"><code>code</code> 是<b>字符串</b> <code>&quot;200&quot;</code>；数据在 <code>data[]</code>（数组，可能多条检查）。</p>
+  <table id="RWgg1STA">
+    <tr>
+      <th>
+        <p>字段</p>
+      </th>
+      <th>
+        <p>类型</p>
+      </th>
+      <th>
+        <p>用法</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>pat</code></p>
+      </td>
+      <td>
+        <p>对象</p>
+      </td>
+      <td>
+        <p>患者行：<code>patientName / patientID / patientSex / patientAge</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>std</code></p>
+      </td>
+      <td>
+        <p>对象</p>
+      </td>
+      <td>
+        <p>检查行：<code>studyUID / studyDateTime / studyDescription / accessionNumber</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>sers</code></p>
+      </td>
+      <td>
+        <p><b>以 seriesUID 为键的对象</b></p>
+      </td>
+      <td>
+        <p>序列行：<code>modality / seriesNumber / seriesDescription / bodyPart</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>sers[uid].imgs</code></p>
+      </td>
+      <td>
+        <p><b>以 imageUID 为键的对象</b></p>
+      </td>
+      <td>
+        <p>图像：<code>imageNumber / width / height / pixelSpacing_X / pixelSpacing_Y / photometric</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>imgs[uid].imageUrl</code></p>
+      </td>
+      <td>
+        <p>恒为 <code>null</code></p>
+      </td>
+      <td>
+        <p>确认无直链，只能按 §2.4 的路径拼</p>
+      </td>
+    </tr>
+  </table>
+  <alert id="hK-teZQh" type="important">
+    <p><b>三个必须注意的点</b>：1) <code>sers</code> 与 <code>imgs</code> 是 <b>map 而不是数组</b>，顺序不可依赖；显示与翻页一律按 <code>seriesNumber</code>、<code>imageNumber</code> 的<b>数值</b>升序重排（它们也是字符串）。2) <code>width / height / pixelSpacing_*</code> 都是字符串，需解析；<code>pixelSpacing</code> 缺失时比例尺标 <code>px</code>。3) 索引已带像素尺寸，取图前就能按真实纵横比占位，不会先拉伸再跳变。</p>
+  </alert>
+  <h3 id="evO4IIre">2.4 单帧图像（实例 HTTP GET）</h3>
+  <p id="rQjR03jB"><code>GET http://&lt;host&gt;/api/pacs-pic-storage-mgt/api/v1/dicom/studies/&lt;studyUid&gt;/series/&lt;seriesUid&gt;/instances/&lt;imageUid&gt;/&lt;orgCode&gt;/&lt;pacsType&gt;/&lt;systemCode&gt;/</code></p>
+  <p id="1vv9BbkP">同样的四个请求头。响应体就是 <code>.dcm</code> 文件字节（可能带 128B Preamble，也可能是裸数据集——两种现有解析器都吃）。</p>
+  <p id="kY0nZNSV"><b>这条路径让 WebSocket 完全没必要</b>：标准 HTTP 是一请求一响应，取图池可以开多个连接并行，代码量只有 RFC6455 的零头。</p>
+  <h3 id="GdkGGI1p">2.5 并发与预取</h3>
+  <p id="qhrgx_UN">你问能不能并发拉全部 —— 能，而且推荐这么做。索引已经在手，打开检查时就知道每张图的 UID，没有任何理由等用户点击。</p>
+  <p id="nkLnlKqa"><b>我的决定</b>：取图池上限 <b>6 个并发连接</b>；队列按优先级出队 —— 当前可见帧最高，其次是它邻近的 ±1 帧，其余按序列/图像顺序铺开。翻页时把新可见帧提到队首，已经翻过去且未发出的请求直接丢弃（不浪费带宽）。</p>
+  <p id="PAo-XUgE">内存靠现有 LRU 兜底（256 帧 / 512 MB）：690 张 CT（每张约 0.5 MB）基本能全部驻留；16 MP 的 CR（每张 54 MB RGBA）只驻留约 9 张，更早的会被淘汰并可按需重取。</p>
+  <p id="ufwLv2R6"><ask id="fetch-strategy" recommend="eager"><option value="eager">打开检查即并发拉全部（上限 6，可见帧优先）</option><option value="series">先只拉各序列首帧做缩略图，点开序列再拉该序列全量</option><option value="lazy">只取当前帧 + 邻近预取</option></ask></p>
+  <p id="xduZAiHE"><b>已采用</b>：打开检查即并发拉全部，上限 6 条连接，可见帧优先。带宽紧张时把上限常量降到 2 即可。</p>
+  <h2 id="FXEI23Yc">3. 架构</h2>
+  <h3 id="BaHTL8Ud">3.1 独立包布局</h3>
+  <p id="6G6W0Eqt">整个远模块放进 <code>src/remote/</code>，是一个<b>独立的 Odin 包</b>，不认识 <code>App_State</code>、<code>Cached_Frame</code>、Skald 的任何类型。以后调接口、换协议、加缓存都只改这个目录。</p>
+  <table id="FZRNZuOk">
+    <tr>
+      <th>
+        <p>文件</p>
+      </th>
+      <th>
+        <p>职责</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/remote/types.odin</code></p>
+      </td>
+      <td>
+        <p><code>Endpoint / Study_Index / Remote_Series / Remote_Image / Event</code>；全部数据自有内存，无外部依赖</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/remote/link.odin</code></p>
+      </td>
+      <td>
+        <p>两种链接 → <code>Endpoint</code>；缺参、非明文、非法 scheme 都返回明确错误</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/remote/http.odin</code></p>
+      </td>
+      <td>
+        <p>HTTP/1.1 GET：请求构造、状态行/头解析、<code>Content-Length</code> 与 <code>chunked</code>、连接超时与读超时。索引与实例共用</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/remote/index.odin</code></p>
+      </td>
+      <td>
+        <p>索引 JSON → <code>Study_Index</code>；map 按数值重排；字段缺失容错</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/remote/fetch.odin</code></p>
+      </td>
+      <td>
+        <p>取图池：6 条工作线程、优先级队列、过期丢弃、错误回投</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/remote/api.odin</code></p>
+      </td>
+      <td>
+        <p>对外唯一入口（见 §3.2）</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="OpO4_j0r">3.2 对外接口（稳定契约）</h3>
+  <p id="-DWUvSuo">应用只通过这 5 个函数使用远端能力。内部实现随便换，这层不变：</p>
+  <table id="r1ry_b4A">
+    <tr>
+      <th>
+        <p>函数</p>
+      </th>
+      <th>
+        <p>作用</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>open(link) -&gt; (Handle, Error)</code></p>
+      </td>
+      <td>
+        <p>解析链接并启动会话（索引在后台拉）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>poll(h) -&gt; (Event, bool)</code></p>
+      </td>
+      <td>
+        <p>主线程每帧调一次：索引就绪 / 某帧到达 / 错误。非阻塞</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>request(h, series, image, priority)</code></p>
+      </td>
+      <td>
+        <p>请求一帧；已在队列或已缓存则忽略</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>prefetch(h, series, around)</code></p>
+      </td>
+      <td>
+        <p>把整段排进队列，可见帧优先</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>close(h)</code></p>
+      </td>
+      <td>
+        <p>取消在途请求、回收线程与缓冲</p>
+      </td>
+    </tr>
+  </table>
+  <h3 id="omruM5rB">3.3 最小入侵：只动四个既有文件</h3>
+  <table id="W97fFuQh">
+    <tr>
+      <th>
+        <p>文件</p>
+      </th>
+      <th>
+        <p>改动</p>
+      </th>
+      <th>
+        <p>规模</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/update.odin</code></p>
+      </td>
+      <td>
+        <p>加三个 Msg（<code>Remote_Open</code> / <code>Remote_Poll</code> / <code>Remote_Request</code>）；在既有 <code>drain_pool</code> 旁边调一次 <code>remote.poll</code></p>
+      </td>
+      <td>
+        <p>约 40 行</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/main.odin</code></p>
+      </td>
+      <td>
+        <p><code>Ctrl+T</code> 键位映射 + 把弹窗视图挂到根栈（与既有 dialog 同层）</p>
+      </td>
+      <td>
+        <p>约 15 行</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/loader.odin</code></p>
+      </td>
+      <td>
+        <p>抽出 <code>load_frame_bytes</code>（<code>load_frame_cpu</code> 的后半段复用，前者只差一个 <code>document_parse_buffer</code>）</p>
+      </td>
+      <td>
+        <p>约 30 行</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>src/remote_bridge.odin</code>（新）</p>
+      </td>
+      <td>
+        <p>唯一的适配层：<code>Study_Index</code> → <code>Sidebar_Row</code>；取回的字节 → <code>Cached_Frame</code> → <code>frame_cache_put</code></p>
+      </td>
+      <td>
+        <p>新文件</p>
+      </td>
+    </tr>
+  </table>
+  <p id="MuSCuwlS"><b>不改动</b>：<code>ui_sidebar.odin</code>（复用现有行结构）、<code>frame_cache.odin</code>、<code>display_pipeline.odin</code>、<code>ui_viewport.odin</code>、<code>ui_inspector.odin</code>、<code>decode_pool.odin</code>。远端帧在缓存层与本地帧完全同构，所以显示、测量、诊断天然可用。</p>
+  <h3 id="i7QZwYI5">3.4 数据流</h3>
+  <mermaid id="mC0WFGlX">
+sequenceDiagram
+  participant U as 用户
+  participant D as 弹窗 UI
+  participant R as remote 包
+  participant I as 索引 API
+  participant H as 实例 API
+  participant P as 解码管线
+  U-&gt;&gt;D: Ctrl+T 粘贴链接
+  D-&gt;&gt;R: open(link)
+  R-&gt;&gt;I: GET /study/json/index + 4 头
+  I--&gt;&gt;R: JSON
+  R--&gt;&gt;D: Event.index_ready
+  D-&gt;&gt;R: prefetch(整个检查, 可见帧优先)
+  loop 6 条工作线程并发
+    R-&gt;&gt;H: GET /instances/{imageUid}/...
+    H--&gt;&gt;R: .dcm 字节
+    R--&gt;&gt;D: Event.frame_ready(bytes)
+    D-&gt;&gt;P: parse_buffer → 解码 → LUT
+    P--&gt;&gt;D: 纹理上屏
+  end
+  </mermaid>
+  <p id="3xuED-Lu">主线程继续保持<b>零网络 I/O、零解码</b>；远端帧与本地帧在 <code>Cached_Frame</code> 层面无差别。</p>
+  <h3 id="jz9vtjES">3.5 缓存键</h3>
+  <p id="KzXWN8rY"><code>Frame_Key.file</code> 用合成键 <code>remote://&lt;studyUid&gt;/&lt;seriesUid&gt;/&lt;imageUid&gt;</code>，<code>frame</code> 恒为 0。现有 LRU 与预取逻辑原样复用，不与本地路径冲突。</p>
+  <h2 id="OY7h9qYw">4. 弹窗交互</h2>
+  <table id="FXPpWAus">
+    <tr>
+      <th>
+        <p>操作</p>
+      </th>
+      <th>
+        <p>行为</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>Ctrl+T</code></p>
+      </td>
+      <td>
+        <p>打开居中模态，焦点在输入框；已打开时再按关闭</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>Enter</code></p>
+      </td>
+      <td>
+        <p>等同「加载」；输入为空不请求</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>Esc</code></p>
+      </td>
+      <td>
+        <p>关闭，不动已加载的数据</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>清空</p>
+      </td>
+      <td>
+        <p>只清输入框与错误文案</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>加载中</p>
+      </td>
+      <td>
+        <p>按钮变「加载中…」并禁用；下方显示「正在读取索引」→ 就绪后显示「已载入 N 个序列」，随后关闭</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>失败</p>
+      </td>
+      <td>
+        <p>就地红字：链接格式错 / 索引 code≠200（附 message）/ 网络错误 / token 过期</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>成功</p>
+      </td>
+      <td>
+        <p>关闭模态，左侧树替换为远端检查，右侧显示首个序列首帧（其余在后台继续拉）</p>
+      </td>
+    </tr>
+  </table>
+  <p id="-FfEx-y2">视觉沿用现有暗色令牌（<code>th.color.*</code> / <code>th.spacing.*</code> / <code>th.radius.*</code>），与标签面板同一套边距与字号。</p>
+  <h2 id="X9j1WW4Z">5. 已定决策</h2>
+  <table id="ty0NsfxU">
+    <tr>
+      <th>
+        <p>来源</p>
+      </th>
+      <th>
+        <p>决定</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>你</p>
+      </td>
+      <td>
+        <p><code>Ctrl+T</code> 居中弹窗：输入框、加载、清空，样式一致</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>你</p>
+      </td>
+      <td>
+        <p>支持两种链接格式</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>你</p>
+      </td>
+      <td>
+        <p>索引接口 + 四个请求头；用索引建左侧序列信息</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>你</p>
+      </td>
+      <td>
+        <p>索引响应结构如 §2.3</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>你（v2）</p>
+      </td>
+      <td>
+        <p><b>改用实例 HTTP GET 取 DICOM</b>，同一套四个请求头；不再用 WebSocket</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>你（v2）</p>
+      </td>
+      <td>
+        <p>要并发拉取，不要点击才拉</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>你（v2）</p>
+      </td>
+      <td>
+        <p>整模块封装在一起，方便后续调整；最小入侵</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>我</p>
+      </td>
+      <td>
+        <p>零依赖：<code>core:net</code> 手写 HTTP/1.1；JSON 用 <code>core:encoding/json</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>我</p>
+      </td>
+      <td>
+        <p>只做明文 <code>http</code>（本机无 TLS）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>我</p>
+      </td>
+      <td>
+        <p>独立包 <code>src/remote/</code> + 单一适配层 <code>src/remote_bridge.odin</code></p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>我</p>
+      </td>
+      <td>
+        <p>取图池 6 并发，可见帧优先，过期请求丢弃</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>我</p>
+      </td>
+      <td>
+        <p>token 过期 → 弹窗提示重贴链接</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>我</p>
+      </td>
+      <td>
+        <p>只内存 LRU，不落盘；远端帧复用现有解码/LUT/缓存</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="TBxvCkMw">6. 实施顺序与验证</h2>
+  <steps id="jFOS_vWG" />
+  <p id="BdhgWL70">完成判据：单元测试全绿；<code>--remote-self-test</code> 取到 2855×5697 首帧；界面手验：粘链接 → 左侧出现 CR / TSPINE / 1 张 → 首帧自动上屏（无需点击）→ 调窗与翻页与本地一致。</p>
+  <h2 id="XPqh-DkB">7. 风险</h2>
+  <table id="fbZuelO7">
+    <tr>
+      <th>
+        <p>风险</p>
+      </th>
+      <th>
+        <p>应对</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>并发 6 条连接可能被服务端限流</p>
+      </td>
+      <td>
+        <p>上限写成常量；遇 429/超时自动降到 2 并重试一次，错误进状态栏</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>2855×5697（16 MP）大图拖拽调窗会掉帧</p>
+      </td>
+      <td>
+        <p>proxy 双纹理仍未实现（规格 R-2′）；本功能不引入新问题，但远程大图同样受限，需显式记录</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>token 8 小时后失效</p>
+      </td>
+      <td>
+        <p>索引或取图返回未授权时，弹窗提示重贴链接</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>整检查并发拉取占带宽</p>
+      </td>
+      <td>
+        <p>6 并发 + 过期丢弃；若现场带宽紧张，可临时把上限降到 2</p>
+      </td>
+    </tr>
+  </table>
+</doc>
+

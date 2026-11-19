@@ -76,12 +76,12 @@ Document :: struct {
 	ts:     Transfer_Syntax,
 	phase:  Phase,
 	limits: Limits,
-	// Early-stop boundary for header scans: parsing halts (at depth 0)
-	// before the element whose tag >= parse_stop, when non-zero. Used by
-	// directory indexers via document_open_file_opts / document_parse_buffer_opts
-	// so multi-fragment PixelData payloads are never walked. {0,0} disables it.
-	parse_stop: Tag,
-	error:  Diagnostic,
+	// stop_before_tag halts parsing at depth 0 before the first element whose tag is >= this
+	// value, so a directory indexer never walks a 26 MB PixelData payload. Tag{} disables it.
+	stop_before_tag: Tag,
+	// stopped reports that parsing ended early because of stop_before_tag.
+	stopped: bool,
+	error:   Diagnostic,
 
 	meta_span: Span,
 	root:      Span,
@@ -265,8 +265,14 @@ builder_event :: proc(ev: Event, user: rawptr) {
 // ---------------------------------------------------------------------------------------------
 
 document_parse_buffer :: proc(doc: ^Document, src: []u8) -> Parse_Error {
+	return document_parse_buffer_opts(doc, src, Tag{})
+}
+
+// document_parse_buffer_opts parses caller memory and stops before `stop_before_tag` (depth 0).
+document_parse_buffer_opts :: proc(doc: ^Document, src: []u8, stop_before_tag: Tag) -> Parse_Error {
 	document_reset(doc)
 	doc.src = src
+	doc.stop_before_tag = stop_before_tag
 	return document_parse_current(doc)
 }
 
@@ -274,27 +280,20 @@ document_open_file :: proc(doc: ^Document, path: string) -> Parse_Error {
 	return document_open_file_opts(doc, path, Tag{})
 }
 
+// document_open_file_opts maps a file and stops before `stop_before_tag` (depth 0). Passing
+// Tag{} behaves exactly like document_open_file. Use dicom.TAG_PIXEL_DATA for a header scan.
 document_open_file_opts :: proc(doc: ^Document, path: string, stop_before_tag: Tag) -> Parse_Error {
 	document_reset(doc)
-	doc.parse_stop = stop_before_tag
+	doc.stop_before_tag = stop_before_tag
 	mapped, merr := map_file(path)
 	if merr != .None {
-		doc.parse_stop = Tag{}
+		doc.stop_before_tag = Tag{}
 		return merr
 	}
 	doc.mapped = mapped
 	doc.src = mapped.data
 	err := document_parse_current(doc)
-	doc.parse_stop = Tag{}
-	return err
-}
-
-document_parse_buffer_opts :: proc(doc: ^Document, src: []u8, stop_before_tag: Tag) -> Parse_Error {
-	document_reset(doc)
-	doc.parse_stop = stop_before_tag
-	doc.src = src
-	err := document_parse_current(doc)
-	doc.parse_stop = Tag{}
+	doc.stop_before_tag = Tag{}
 	return err
 }
 
@@ -337,7 +336,10 @@ document_parse_current :: proc(doc: ^Document) -> Parse_Error {
 	p := Parser{
 		c    = Cursor{buf = body, pos = start},
 		h    = h,
-		opts = Parse_Options{max_elements = doc.limits.max_elements, stop_before_tag = doc.parse_stop},
+		opts = Parse_Options{
+			max_elements    = doc.limits.max_elements,
+			stop_before_tag = doc.stop_before_tag,
+		},
 	}
 	perr := parse_dataset(&p, doc.ts, len(body), 0, false)
 	if perr != .None {
@@ -345,6 +347,7 @@ document_parse_current :: proc(doc: ^Document) -> Parse_Error {
 		return perr
 	}
 	end_pos, stopped := p.c.pos, p.stopped
+	doc.stopped = stopped
 	if !stopped && end_pos != len(body) {
 		doc.error = Diagnostic{kind = .Invalid_Length, offset = u32(end_pos)}
 		return .Invalid_Length

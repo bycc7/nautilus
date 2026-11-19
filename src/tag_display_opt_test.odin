@@ -154,35 +154,35 @@ divider_drag_works_in_scaled_pixels :: proc(t: ^testing.T) {
 @(test)
 overlay_tags_resolve_their_keywords :: proc(t: ^testing.T) {
 	// Group 6000 itself.
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x6000, element = 0x0010}), "OverlayRows")
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x6000, element = 0x0011}), "OverlayColumns")
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x6000, element = 0x0100}), "OverlayBitsAllocated")
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x6000, element = 0x3000}), "OverlayData")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x6000, element = 0x0010}), "OverlayRows")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x6000, element = 0x0011}), "OverlayColumns")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x6000, element = 0x0100}), "OverlayBitsAllocated")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x6000, element = 0x3000}), "OverlayData")
 	// The overlay group repeats across 6000..601E; all planes share the
 	// keyword set.
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x6002, element = 0x0010}), "OverlayRows")
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x601E, element = 0x0010}), "OverlayRows")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x6002, element = 0x0010}), "OverlayRows")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x601E, element = 0x0010}), "OverlayRows")
 }
 
 @(test)
 other_repeating_groups_resolve_too :: proc(t: ^testing.T) {
 	// Curve group 5000-50FF.
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x5000, element = 0x3000}), "CurveData")
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x5004, element = 0x0010}), "NumberOfPoints")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x5000, element = 0x3000}), "CurveData")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x5004, element = 0x0010}), "NumberOfPoints")
 	// Element-level mask 0020,31xx.
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x0020, element = 0x3100}), "SourceImageIDs")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x0020, element = 0x3100}), "SourceImageIDs")
 	// Digit mask 0028,04x0 (nth-order coefficients).
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x0028, element = 0x0410}), "RowsForNthOrderCoefficients")
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x0028, element = 0x0822}), "NumberOfTables")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x0028, element = 0x0410}), "RowsForNthOrderCoefficients")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x0028, element = 0x0822}), "NumberOfTables")
 }
 
 @(test)
 exact_tags_still_resolve_first :: proc(t: ^testing.T) {
 	// Standard tags keep coming from the exact table.
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x0028, element = 0x0010}), "Rows")
-	testing.expect_value(t, tag_keyword(d.Tag{group = 0x7FE0, element = 0x0010}), "PixelData")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x0028, element = 0x0010}), "Rows")
+	testing.expect_value(t, d.tag_keyword(d.Tag{group = 0x7FE0, element = 0x0010}), "PixelData")
 	// A tag no repeater covers and the exact table lacks stays unknown.
-	testing.expect(t, tag_keyword(d.Tag{group = 0x0063, element = 0x3072}) != "OverlayData")
+	testing.expect(t, d.tag_keyword(d.Tag{group = 0x0063, element = 0x3072}) != "OverlayData")
 }
 
 // ---------------------------------------------------------------------------

@@ -413,3 +413,26 @@ test_jpeg_error_paths :: proc (t: ^testing.T) {
 	_, e2 := jpeg_decode(&doc2, p2, dst2)
 	testing.expect_value(t, e2, JPEG_Error.Unsupported_Feature)
 }
+
+@(test)
+test_jpeg_rejects_geometry_mismatch :: proc (t: ^testing.T) {
+	// The codestream header and the dataset's Rows/Columns must agree. A crafted file whose
+	// JPEG frame is larger than the declared image used to write past the destination buffer
+	// (dcmfuzz on the clinical corpus hit it); it must be a clean rejection instead.
+	frags := [][]u8{jpeg_test_baseline[:]}
+	// Declared 1x1 while the codestream is 3x3 (see jpeg_test_baseline).
+	buf := build_encapsulated_file(frags, 1, 1, 3, 8, 1, false, JPEG_BASELINE_UID)
+	defer delete(buf)
+	doc: Document
+	defer document_destroy(&doc)
+	pixel, found := open_test_j2k(buf[:], &doc)
+	testing.expect(t, found)
+	info, ierr := jpeg_image_info(&doc, pixel)
+	testing.expect_value(t, ierr, JPEG_Error.None)
+
+	dst := make([]u8, info.frame_bytes)
+	defer delete(dst)
+	n, err := jpeg_decode(&doc, pixel, dst)
+	testing.expect_value(t, n, 0)
+	testing.expect_value(t, err, JPEG_Error.Invalid_Image_Parameters)
+}

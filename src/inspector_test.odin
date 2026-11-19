@@ -65,9 +65,9 @@ measurement_distance_and_angle_honest_units :: proc(t: ^testing.T) {
 
 @(test)
 tag_keywords_and_search_filter :: proc(t: ^testing.T) {
-	testing.expect_value(t, tag_keyword(d.Tag{0x0010, 0x0010}), "PatientName")
-	testing.expect_value(t, tag_keyword(d.Tag{0x0028, 0x1050}), "WindowCenter")
-	testing.expect_value(t, tag_keyword(d.Tag{0x7FE0, 0x0010}), "PixelData")
+	testing.expect_value(t, d.tag_keyword(d.Tag{0x0010, 0x0010}), "PatientName")
+	testing.expect_value(t, d.tag_keyword(d.Tag{0x0028, 0x1050}), "WindowCenter")
+	testing.expect_value(t, d.tag_keyword(d.Tag{0x7FE0, 0x0010}), "PixelData")
 
 	buf := synth_dicom_series(7, "1.2.840.1", "1.2.840.2")
 	doc: d.Document
