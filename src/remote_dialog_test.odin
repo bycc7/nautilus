@@ -918,3 +918,46 @@ probe_reads_the_colour_pixel_at_the_cursor :: proc(t: ^testing.T) {
 	testing.expectf(t, vp.probe_real == 40,
 		"the probe must read the pixel under the cursor, got %.0f (want 40)", vp.probe_real)
 }
+
+// The reported screenshot: the dialog showed "正在下载 480/1085（12 个失败）"
+// but had no buttons and still read "正在读取索引…" underneath. Two separate
+// faults, both about the busy latch outliving the phase it described.
+
+@(test)
+download_progress_does_not_keep_the_buttons_hidden :: proc(t: ^testing.T) {
+	// `busy` means "the index request is in flight". Once the export is
+	// actually fetching, the index is long since here, so leaving `busy` set
+	// hides the buttons for the whole download — hours on a 1000-frame study.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.busy = true
+	s.remote.dialog.status = "正在读取索引…"
+	s.export.active = true
+	s.export.done = 480
+	s.export.total = 1085
+	s.export.label = strings.clone("正在下载 480/1085（12 个失败）")
+	defer delete(s.export.label)
+
+	// The frame that draws the dialog must see buttons: the export is running,
+	// the index is not.
+	testing.expectf(t, !dialog_should_show_progress_only(&s),
+		"an export in progress is not an index read: the buttons must come back")
+}
+
+@(test)
+index_phase_still_hides_the_buttons :: proc(t: ^testing.T) {
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.busy = true
+	s.remote.dialog.status = "正在读取索引…"
+	s.export_pending = true
+
+	testing.expectf(t, dialog_should_show_progress_only(&s),
+		"while the index is being read there is nothing to press")
+}

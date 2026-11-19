@@ -139,7 +139,7 @@ state_destroy :: proc(s: ^App_State) {
 		}
 		export_poll(s)
 	}
-	if s.export.label != "" do delete(s.export.label)
+	export_release_label(s)
 	if s.export.result != "" do delete(s.export.result)
 	if s.export.err != "" do delete(s.export.err)
 	if s.export.zip_path != "" do delete(s.export.zip_path)

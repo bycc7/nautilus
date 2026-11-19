@@ -31,6 +31,19 @@ REMOTE_CLEAR_ID :: rl.Widget_ID(0x7C02)
 REMOTE_LOAD_ID :: rl.Widget_ID(0x7C03)
 REMOTE_DOWNLOAD_ID :: rl.Widget_ID(0x7C04)
 
+// dialog_should_show_progress_only decides whether the action row is replaced
+// by the "加载中…" line.
+//
+// `busy` describes the INDEX request, and only that: while it is in flight
+// there is nothing to press, because the link is being read. An export that
+// has moved on to fetching has long since received its index — keeping the
+// latch up hid the buttons for the whole download (hours on a 1000-frame
+// study), and the dialog still read "正在读取索引…" under the progress line.
+dialog_should_show_progress_only :: proc(s: ^App_State) -> bool {
+	if s.export.active do return false // fetching: buttons belong back
+	return s.remote.dialog.busy
+}
+
 // remote_dialog_view builds the modal. `on_load` fires on the button or
 // Enter, `on_clear` empties the field.
 remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
@@ -96,7 +109,7 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 		rl.text("加载中…", th.color.fg_muted, th.font.size_xs),
 		width = 0, height = scl(24), cross_align = .Center,
 	)
-	if !s.remote.dialog.busy {
+	if !dialog_should_show_progress_only(s) {
 		// 下载 exports the study that is already loaded: every frame as a
 		// .dcm under one folder per series, the index response as
 		// studyIndex.json, zipped into the user's Downloads folder. Disabled
@@ -129,7 +142,10 @@ remote_dialog_view :: proc(ctx: ^rl.Ctx(Msg), s: ^App_State,
 	}
 
 	status := rl.spacer(0)
-	if s.remote.dialog.busy && s.remote.dialog.status != "" {
+	// The index status describes the index request only. Once the export is
+	// fetching, showing "正在读取索引…" under the progress line is stale text
+	// from a phase that ended minutes ago.
+	if s.remote.dialog.busy && s.remote.dialog.status != "" && !s.export.active {
 		status = rl.text(s.remote.dialog.status, th.color.fg_muted, th.font.size_xs)
 	}
 	// Export progress and outcome share the status line: one dialog, one

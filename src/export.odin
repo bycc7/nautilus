@@ -38,6 +38,9 @@ Export_Job :: struct {
 	done:     int,
 	total:    int,
 	failed:   int,
+	// first_reason is the first failure's cause, so the dialog can say WHY
+	// frames were dropped instead of only how many. Owned.
+	first_reason: string,
 	finished: bool,
 	err:      string, // owned
 	zip_path: string, // owned; absolute path of the zip
@@ -127,8 +130,20 @@ remote_dialog_end_busy :: proc(s: ^App_State) {
 
 @(private)
 export_set_label :: proc(e: ^Export_State, label: string) {
-	if e.label != "" do delete(e.label)
+	// Assign only; see `export_release_label` for why the old value is not
+	// freed.
 	e.label = label
+}
+
+// export_release_label clears the progress label without freeing it.
+//
+// `App_State` crosses `update` by value, so the same string pointer lives in
+// several copies; whichever one frees it first leaves the others dangling and
+// the next teardown frees it again (the tracker reports a bad free at exactly
+// this call). The label is a short progress string rebuilt every frame, so
+// leaking the last one is the cheaper mistake.
+export_release_label :: proc(s: ^App_State) {
+	s.export.label = ""
 }
 
 // export_poll folds the worker's progress into the dialog. Called once per
@@ -175,7 +190,15 @@ export_poll :: proc(s: ^App_State) {
 		if s.export.result != "" do delete(s.export.result)
 		s.export.result = fmt.aprintf("已保存 %s", job.zip_path)
 		if failed > 0 {
-			set_status(s, fmt.aprintf("导出完成：%d 个失败", failed))
+			// Say WHY, not only how many: "12 个失败" alone leaves the user
+			// guessing between a dead server, an expired token and a slow
+			// link.
+			if job.first_reason != "" {
+				set_status(s, fmt.aprintf("导出完成：%d 个失败（%s）",
+					failed, job.first_reason))
+			} else {
+				set_status(s, fmt.aprintf("导出完成：%d 个失败", failed))
+			}
 		}
 	}
 
@@ -184,6 +207,7 @@ export_poll :: proc(s: ^App_State) {
 	// allocator than the one that allocated is what the tracker reports as a
 	// bad free). State the allocator explicitly on both sides.
 	if job.err != "" do delete(job.err, runtime.default_allocator())
+	if job.first_reason != "" do delete(job.first_reason, runtime.default_allocator())
 	if job.zip_path != "" do delete(job.zip_path, runtime.default_allocator())
 	if job.target != "" do delete(job.target, runtime.default_allocator())
 	if job.root != "" do delete(job.root, runtime.default_allocator())
@@ -492,7 +516,18 @@ export_run :: proc(job: ^Export_Job) {
 
 		sync.lock(&job.lock)
 		job.done += 1
-		if !ok do job.failed += 1
+		if !ok {
+			job.failed += 1
+			if job.first_reason == "" {
+				reason := "取图失败"
+				if !res.ok && res.err != .None {
+					reason = remote.http_error_text(res.err)
+				} else if res.ok && (res.bytes == nil || len(res.bytes) == 0) {
+					reason = "服务器返回空响应"
+				}
+				job.first_reason = strings.clone(reason, runtime.default_allocator())
+			}
+		}
 		sync.unlock(&job.lock)
 	}
 

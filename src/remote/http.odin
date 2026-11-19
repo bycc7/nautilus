@@ -167,7 +167,7 @@ find_double_crlf :: proc(raw: []u8) -> int {
 // http_get performs one GET and returns the parsed response. `timeout` is
 // per-operation (connect, send, receive).
 http_get :: proc(host, path: string, headers: []Header,
-	timeout := 10 * time.Second, allocator := context.allocator) -> (res: Http_Response, err: Http_Error) {
+	timeout := 30 * time.Second, allocator := context.allocator) -> (res: Http_Response, err: Http_Error) {
 	endpoint, ok := net.parse_endpoint(host)
 	if !ok do return {}, .Bad_Url
 	// A bare host ("192.168.171.114") parses with port 0, which dials
