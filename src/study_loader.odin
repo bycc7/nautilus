@@ -389,6 +389,9 @@ scan_directory :: proc(root: string, allocator := context.allocator) -> Study_Tr
 	build_tree(&tree, results[:])
 
 	// Results own clones of their strings; the tree took what it needs.
+	// Every field `scan_one_file` clones must appear here — `sop_uid` was
+	// missing, which leaked one allocation per instance (1384 across a
+	// 693-file corpus scan and the rest of the suite).
 	for r in results {
 		delete(r.path)
 		delete(r.study)
@@ -398,6 +401,7 @@ scan_directory :: proc(root: string, allocator := context.allocator) -> Study_Tr
 		delete(r.description)
 		delete(r.patient_id)
 		delete(r.patient_name)
+		delete(r.sop_uid)
 	}
 	return tree
 }

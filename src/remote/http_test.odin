@@ -10,6 +10,7 @@ import "core:testing"
 content_length_response_parses :: proc(t: ^testing.T) {
 	raw := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}"
 	res, err := parse_response(transmute([]u8)raw)
+	defer headers_free(res.headers)
 	testing.expect_value(t, err, Http_Error.None)
 	testing.expect_value(t, res.status, 200)
 	testing.expect_value(t, string(res.body), "{\"a\":1}")
@@ -20,6 +21,7 @@ content_length_response_parses :: proc(t: ^testing.T) {
 chunked_response_parses :: proc(t: ^testing.T) {
 	raw := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n"
 	res, err := parse_response(transmute([]u8)raw)
+	defer headers_free(res.headers)
 	testing.expect_value(t, err, Http_Error.None)
 	testing.expect_value(t, string(res.body), "{\"a\":1}")
 }
@@ -29,6 +31,7 @@ non_200_status_is_reported_but_still_parsed :: proc(t: ^testing.T) {
 	// The body of a 401 carries the server's reason; the caller decides.
 	raw := "HTTP/1.1 401 Unauthorized\r\nContent-Length: 7\r\n\r\nexpired"
 	res, err := parse_response(transmute([]u8)raw)
+	defer headers_free(res.headers)
 	testing.expect_value(t, err, Http_Error.None)
 	testing.expect_value(t, res.status, 401)
 	testing.expect_value(t, string(res.body), "expired")

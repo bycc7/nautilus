@@ -426,7 +426,7 @@ export_run :: proc(job: ^Export_Job) {
 				delete(file_path)
 			}
 			if res.body != nil do delete(res.body)
-			if res.headers != nil do delete(res.headers)
+			remote.headers_free(res.headers)
 
 			sync.lock(&job.lock)
 			job.done += 1

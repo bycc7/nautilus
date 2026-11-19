@@ -353,10 +353,18 @@ session_start_frame :: proc(h: ^Session, job: Fetch_Job) {
 	}
 	_ = net.set_blocking(sock, false)
 
+	// `instance_path` allocates; `build_request` copies it into the request
+	// string, so the path must be freed here. Passing it inline leaked one
+	// URL per fetched instance — the largest single source of the suite's
+	// leak report.
+	path := instance_path(h.endpoint, job.series_uid, job.image_uid)
+	request := build_request(h.endpoint, path)
+	delete(path)
+
 	h.conn = Conn{
 		socket = sock,
 		active = true,
-		request = build_request(h.endpoint, instance_path(h.endpoint, job.series_uid, job.image_uid)),
+		request = request,
 		series_uid = job.series_uid,
 		image_uid = job.image_uid,
 	}
@@ -371,12 +379,31 @@ session_start_frame :: proc(h: ^Session, job: Fetch_Job) {
 // needs its first frame now — dropping the request as "already queued" left
 // the pane showing the previous series while the transport worked through the
 // backlog. Promoting in place (never demoting) moves it to the front of its
+// requested_has answers "is this instance already queued or in flight?"
+// without building the map key. The key is "series/image"; both halves are
+// matched against the entries' own strings, so nothing is allocated on the
+// common (already-requested) path.
+@(private)
+requested_has :: proc(h: ^Session, series_uid, image_uid: string) -> bool {
+	want := len(series_uid) + 1 + len(image_uid)
+	for k in h.requested {
+		if len(k) != want do continue
+		if !strings.has_prefix(k, series_uid) do continue
+		if k[len(series_uid)] != '/' do continue
+		if k[len(series_uid) + 1:] == image_uid do return true
+	}
+	return false
+}
+
 // new priority class instead.
 session_request :: proc(h: ^Session, series_uid, image_uid: string,
 	priority: Fetch_Priority) -> bool {
 	if h == nil do return false
-	key := concat_paths(series_uid, "/", image_uid)
-	if h.requested[key] {
+	// Probe before building the key: `concat_paths` allocates, and the
+	// early-return paths (already queued, already in flight) discarded that
+	// allocation — one small leak per redundant request, and paging plus
+	// prefetching generate those by the thousand.
+	if requested_has(h, series_uid, image_uid) {
 		for &job in h.queue {
 			if job.series_uid != series_uid || job.image_uid != image_uid do continue
 			if u8(priority) < u8(job.priority) {
@@ -388,6 +415,7 @@ session_request :: proc(h: ^Session, series_uid, image_uid: string,
 		}
 		return false // in flight or finished; it will arrive
 	}
+	key := concat_paths(series_uid, "/", image_uid)
 	h.requested[key] = true
 
 	append(&h.queue, Fetch_Job{

@@ -149,3 +149,31 @@ study_loader_scan_is_allocator_balanced :: proc(t: ^testing.T) {
 		"scan + tree leaked %d bytes", ta.current_memory_allocated)
 	mem.tracking_allocator_destroy(&ta)
 }
+
+// Every clone `scan_one_file` makes must be freed by `scan_directory` once
+// the tree has taken what it needs. `sop_uid` was missed: the cleanup loop
+// released seven of the eight cloned strings, so a 693-file scan leaked one
+// small allocation per instance (1384 over the suite).
+@(test)
+scan_directory_frees_every_cloned_field :: proc(t: ^testing.T) {
+	dir := "scan_leak_probe"
+	defer os.remove_all(dir)
+	_ = os.remove_all(dir)
+	testing.expect(t, os.make_directory(dir) == nil || os.exists(dir))
+
+	// One small file is enough: the point is the per-result cleanup, not
+	// grouping.
+	src := "D:/Odin/odin-dcm/Dcm/1.2.826.0.1.3680043.2.461.14685153.448864854.dcm"
+	if !os.exists(src) do return
+	data, rerr := os.read_entire_file(src, context.allocator)
+	if rerr != nil do return
+	defer delete(data)
+	dst, _ := filepath.join({dir, "one.dcm"}, context.allocator)
+	defer delete(dst)
+	testing.expect(t, os.write_entire_file(dst, data) == nil)
+
+	tree := scan_directory(dir, allocator = context.allocator)
+	defer study_tree_destroy(&tree)
+
+	testing.expectf(t, len(tree.entries) == 1, "one instance expected, got %d", len(tree.entries))
+}

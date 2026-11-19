@@ -67,7 +67,7 @@ parse_response :: proc(raw: []u8, allocator := context.allocator) -> (res: Http_
 			if line == "" do continue
 			colon := strings.index_byte(line, ':')
 			if colon <= 0 {
-				delete(headers)
+				headers_free(headers[:])
 				return {}, .Bad_Headers
 			}
 			name := strings.trim_space(line[:colon])
@@ -86,7 +86,7 @@ parse_response :: proc(raw: []u8, allocator := context.allocator) -> (res: Http_
 	if strings.contains(header_value(res.headers, "transfer-encoding"), "chunked") {
 		body, berr := decode_chunked(rest)
 		if berr != .None {
-			delete(headers)
+			headers_free(headers[:])
 			return {}, berr
 		}
 		res.body = body
@@ -96,11 +96,11 @@ parse_response :: proc(raw: []u8, allocator := context.allocator) -> (res: Http_
 	if cl := header_value(res.headers, "content-length"); cl != "" {
 		n, ok := strconv.parse_int(cl)
 		if !ok || n < 0 {
-			delete(headers)
+			headers_free(headers[:])
 			return {}, .Bad_Headers
 		}
 		if len(rest) < n {
-			delete(headers)
+			headers_free(headers[:])
 			return {}, .Truncated
 		}
 		res.body = rest[:n]
@@ -242,4 +242,13 @@ http_get :: proc(host, path: string, headers: []Header,
 Header :: struct {
 	name:  string,
 	value: string,
+}
+
+// headers_free releases a parsed header list. The slice and each lowercased
+// name are separate allocations — `delete(res.headers)` alone left one
+// string per header behind on every response.
+headers_free :: proc(headers: [][2]string, allocator := context.allocator) {
+	if headers == nil do return
+	for h in headers do delete(h[0], allocator)
+	delete(headers, allocator)
 }

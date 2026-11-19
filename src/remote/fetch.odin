@@ -177,6 +177,10 @@ fetch_worker :: proc(pool: ^Fetch_Pool) {
 		path := instance_path(job.endpoint, job.series_uid, job.image_uid)
 		headers := endpoint_headers(job.endpoint)
 		res, herr := http_get(job.endpoint.host, path, headers)
+		// Both allocate per fetch: the URL and the four-header slice. Left
+		// behind, they are one leak per instance downloaded.
+		delete(path)
+		delete(headers)
 
 		out := Fetch_Result{
 			series_uid = job.series_uid,
@@ -194,7 +198,7 @@ fetch_worker :: proc(pool: ^Fetch_Pool) {
 			if herr == .None do out.err = .Recv // non-200 surfaced as a failed fetch
 			if res.body != nil do delete(res.body)
 		}
-		if res.headers != nil do delete(res.headers)
+		headers_free(res.headers)
 
 		sync.lock(&pool.lock)
 		pool.active_fetches -= 1
