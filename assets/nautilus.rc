@@ -1,0 +1,8 @@
+// Windows executable resources. Compiled by build.bat with the SDK's rc.exe
+// and passed to `odin build` as a .res, which Odin links into the exe.
+//
+// The icon here is what Explorer, the taskbar pin and Alt+Tab show. The
+// in-window icon (src/app_icon.odin, set via SDL_SetWindowIcon) covers the
+// title bar and the running-window taskbar button; both come from the same
+// artwork so they cannot drift.
+1 ICON "nautilus.ico"

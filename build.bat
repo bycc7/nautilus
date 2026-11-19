@@ -3,7 +3,43 @@ rem Nautilus build script (Windows). Requires Odin compiler on PATH or ODIN env 
 setlocal
 set ODIN_CMD=odin
 if not "%ODIN%"=="" set ODIN_CMD=%ODIN%
+
 rem -o:speed matters: the LUT map loop is ~19x slower unoptimized.
-%ODIN_CMD% build src -o:speed -out:nautilus.exe %*
+set OUT=nautilus.exe
+set RES=assets\nautilus.res
+
+rem --- exe icon ---------------------------------------------------------------
+rem The .res carries the Windows icon (Explorer, taskbar pin, Alt+Tab). It is
+rem optional: if rc.exe is missing the build still produces a working exe, just
+rem with the default icon, so a machine without the SDK is not blocked.
+set RC_CMD=
+if not "%RC%"=="" set RC_CMD=%RC%
+if "%RC_CMD%"=="" (
+  for /f "delims=" %%p in ('where rc.exe 2^>nul') do if not defined RC_CMD set RC_CMD=%%p
+)
+if "%RC_CMD%"=="" (
+  for /d %%d in ("%ProgramFiles(x86)%\Windows Kits\10\bin\10.*") do (
+    if exist "%%~d\x64\rc.exe" set RC_CMD=%%~d\x64\rc.exe
+  )
+)
+
+set RES_ARG=
+if not "%RC_CMD%"=="" (
+  if exist assets\nautilus.ico (
+    pushd assets
+    "%RC_CMD%" /nologo /fo nautilus.res nautilus.rc
+    if errorlevel 1 (
+      popd
+      echo build: rc.exe failed, continuing without an exe icon
+    ) else (
+      popd
+      set RES_ARG=-resource:assets\nautilus.res
+    )
+  )
+) else (
+  echo build: rc.exe not found, skipping the exe icon
+)
+
+%ODIN_CMD% build src -o:speed -out:%OUT% %RES_ARG% %*
 if errorlevel 1 exit /b 1
 endlocal
