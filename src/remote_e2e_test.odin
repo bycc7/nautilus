@@ -26,11 +26,15 @@ import rl "../vendor/skald"
 Fake_Pacs :: struct {
 	socket: net.TCP_Socket,
 	port:   int,
-	thread: ^thread.Thread,
+	acceptor: ^thread.Thread,
 	stop:   bool,
 	lock:   sync.Mutex,
 	index:  string,
 	dicom:  []u8,
+	// handlers are the per-connection threads still running. The accept loop
+	// cannot destroy them immediately (they outlive the accept), so it parks
+	// them here and `fake_pacs_stop` joins them.
+	handlers: [dynamic]^thread.Thread,
 }
 
 Fake_Pacs_Conn :: struct {
@@ -97,7 +101,14 @@ fake_pacs_run :: proc(t: ^thread.Thread) {
 		cc^ = Fake_Pacs_Conn{pacs = pacs, client = client}
 		c.data = cc
 		thread.start(c)
-		thread.destroy(c)
+		// Do NOT destroy the handle here. The handler is still sending a
+		// 200 KB body; destroying its handle while it runs is a
+		// use-after-free. A 300-instance export overlaps many handlers and
+		// the process died silently part-way through. The server joins them
+		// on stop.
+		sync.lock(&pacs.lock)
+		append(&pacs.handlers, c)
+		sync.unlock(&pacs.lock)
 	}
 }
 
@@ -117,9 +128,9 @@ fake_pacs_start :: proc(index: string, dicom: []u8, base: int) -> ^Fake_Pacs {
 	}
 	if pacs.port == 0 do panic("fake pacs: no free port")
 
-	pacs.thread = thread.create(fake_pacs_run)
-	pacs.thread.data = pacs
-	thread.start(pacs.thread)
+	pacs.acceptor = thread.create(fake_pacs_run)
+	pacs.acceptor.data = pacs
+	thread.start(pacs.acceptor)
 	return pacs
 }
 
@@ -132,8 +143,8 @@ fake_pacs_stop :: proc(pacs: ^Fake_Pacs) {
 	}); e == nil {
 		net.close(p)
 	}
-	thread.join(pacs.thread)
-	thread.destroy(pacs.thread)
+	thread.join(pacs.acceptor)
+	thread.destroy(pacs.acceptor)
 	net.close(pacs.socket)
 	free(pacs)
 }

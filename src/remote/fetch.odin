@@ -262,10 +262,18 @@ concat_paths :: proc(parts: ..string) -> string {
 // thread entry points must not be per-call closures.
 fetch_pool_thread :: proc(t: ^thread.Thread) {
 	context = runtime.default_context()
+	// The worker allocates the response body, and a real instance is 200 KB+
+	// — far more than any fixed arena. A 256 KB arena used to back
+	// `context.allocator`, so a single hospital-sized fetch exhausted it,
+	// the allocator returned nil, and the process died part-way through the
+	// export (300 instances, silent exit around the 50th).
+	//
+	// The heap is the right owner for the body: it crosses threads and the
+	// main side frees it. The arena stays as `temp_allocator` only, where a
+	// fixed budget is fine and the per-request scratch is small.
 	arena: mem.Arena
-	mem.arena_init(&arena, make([]byte, 256 * 1024, runtime.default_allocator()))
-	context.allocator = mem.arena_allocator(&arena)
-	context.temp_allocator = context.allocator
+	mem.arena_init(&arena, make([]byte, 64 * 1024, runtime.default_allocator()))
+	context.temp_allocator = mem.arena_allocator(&arena)
 	defer {
 		mem.arena_free_all(&arena)
 		delete(arena.data, runtime.default_allocator())

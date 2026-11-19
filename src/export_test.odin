@@ -366,3 +366,60 @@ export_fetches_instances_in_parallel :: proc(t: ^testing.T) {
 		"%d instances at %d ms took %.0f ms — that is serial, not 6-way",
 		N, DELAY_MS, elapsed)
 }
+
+// A hospital instance is 200 KB+, not the 200-byte stub the other fixtures
+// use. The fetch pool's worker ran on a fixed 256 KB arena as its
+// `context.allocator`; a real-sized body has to come from the heap, which is
+// also the allocator the export thread frees it with.
+@(test)
+export_survives_real_sized_instances :: proc(t: ^testing.T) {
+	real, rerr := os.read_entire_file(
+		"D:/Odin/corpus_ext/examples_ybr_color.dcm", context.allocator)
+	if rerr != nil do return // sample corpus is not part of the repo
+	defer delete(real)
+	testing.expectf(t, len(real) > 100_000, "the sample must be hospital-sized, got %d",
+		len(real))
+
+	pacs := fake_pacs_start(strings.clone(fake_pacs_index(12)), real, 50701)
+	defer fake_pacs_stop(pacs)
+
+	dir := "dl_real_out"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+
+	s := remote_e2e_state(8)
+	s.export_target_override = dir
+	defer state_destroy(&s)
+	s.remote.dialog.open = true
+	s.remote.dialog.link = fake_pacs_link(pacs)
+
+	export_test_load(t, &s, pacs)
+	testing.expectf(t, s.remote.index != nil, "index must load")
+
+	testing.expectf(t, export_start(&s), "export must start")
+	export_test_wait(&s, 2000)
+
+	testing.expectf(t, s.export.err == "", "export failed: %s", s.export.err)
+	testing.expectf(t, s.export.zip_path != "", "the export must produce a zip")
+	testing.expectf(t, s.export.done == 12, "done=%d", s.export.done)
+
+	// The archive must hold the real bytes, not truncated ones.
+	zbytes, zerr := os.read_entire_file(s.export.zip_path, context.allocator)
+	if zerr != nil {
+		testing.expectf(t, false, "read zip: %v", zerr)
+		return
+	}
+	defer delete(zbytes)
+	entries, ok := zip_test_read(zbytes)
+	testing.expectf(t, ok, "the produced zip must parse")
+	defer {
+		for e in entries do delete(e.data)
+		delete(entries)
+	}
+	for e in entries {
+		if strings.has_suffix(e.name, ".dcm") {
+			testing.expectf(t, len(e.data) == len(real),
+				"%s is %d bytes, the served instance is %d", e.name, len(e.data), len(real))
+		}
+	}
+}
