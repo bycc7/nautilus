@@ -334,6 +334,20 @@ main :: proc() {
 	// as "the buttons do nothing".
 	sdl3.SetHint(sdl3.HINT_MOUSE_FOCUS_CLICKTHROUGH, "1")
 
+	// Skald renders through Vulkan. With no device its renderer_init returns
+	// false, run() returns, and the process exits — no window, no message.
+	// As a GUI-subsystem binary there is no console to carry Skald's own
+	// stderr line either, so the user sees a double-click that does nothing.
+	// Ask first, and say why.
+	if res := gpu_probe(); res != .Ok {
+		when ODIN_OS == .Windows {
+			windows_show_fatal("Nautilus 无法启动", gpu_failure_message(res))
+		} else {
+			fmt.eprintfln("%s", gpu_failure_message(res))
+		}
+		os.exit(1)
+	}
+
 	rl.run(rl.App(App_State, Msg){
 		title         = "Nautilus",
 		size          = {1280, 800},
