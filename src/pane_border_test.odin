@@ -56,3 +56,32 @@ pane_border_clamps_on_a_tiny_pane :: proc(t: ^testing.T) {
 			"a 1 px pane cannot hold a 2 px edge: %v", e)
 	}
 }
+
+// The pane frame must be brighter than the theme's own border token: at
+// #2e323a against a #0f1115 background the seam between two panes was
+// technically drawn but read as absent. `elevated` (#21242b) is DARKER than
+// `border`, so it cannot be the answer — the frame uses a dedicated token one
+// step up the grey ramp instead.
+@(test)
+pane_border_is_brighter_than_the_theme_border :: proc(t: ^testing.T) {
+	th := rl.theme_dark()
+	frame := pane_border_color(th, false)
+
+	lum :: proc(c: rl.Color) -> f32 {
+		return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+	}
+	testing.expectf(t, lum(frame) > lum(th.color.border),
+		"the pane frame (%.3f) must be brighter than border (%.3f)",
+		lum(frame), lum(th.color.border))
+	// ...and still darker than body text, or it becomes a highlight.
+	testing.expectf(t, lum(frame) < lum(th.color.fg_muted),
+		"the pane frame (%.3f) must stay below fg_muted (%.3f)",
+		lum(frame), lum(th.color.fg_muted))
+}
+
+@(test)
+pane_border_keeps_the_active_highlight :: proc(t: ^testing.T) {
+	th := rl.theme_dark()
+	testing.expectf(t, pane_border_color(th, true) == th.color.primary,
+		"the active pane must keep the primary highlight")
+}

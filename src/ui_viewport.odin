@@ -308,6 +308,26 @@ Pane_Edge :: struct {
 	thickness:  int,
 }
 
+// PANE_FRAME_DARK is the inactive pane's frame in the dark theme.
+//
+// One step up the grey ramp from `theme_dark.border` (#2e323a): at that value
+// the seam between two panes was drawn but unreadable against the #0f1115
+// background. `elevated` (#21242b) is DARKER than `border`, so it cannot
+// serve here; this sits between `border` and `fg_muted` (#8b95a3) — visible as
+// a boundary, still clearly not a highlight.
+PANE_FRAME_DARK :: u32(0x454b57)
+
+// pane_border_color picks a pane's frame colour: the theme's primary for the
+// active pane, a readable grey otherwise. Light themes already have a strong
+// border (#d0d7de), so they keep their own token.
+pane_border_color :: proc(th: rl.Theme, active: bool) -> rl.Color {
+	if active do return th.color.primary
+	// A light theme's border is already high-contrast; only the dark theme
+	// needed a brighter frame.
+	if th.color.bg.r > 0.5 do return th.color.border
+	return rl.rgb(PANE_FRAME_DARK)
+}
+
 // pane_border_edges returns the four edges of a pane's frame.
 //
 // Every pane gets a frame — without one, a 2x2 layout reads as one picture
@@ -448,7 +468,7 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 	// Frame every pane: a hairline in the theme's border colour so adjacent
 	// panes read as separate pictures, and the 2 px highlight on the one that
 	// keyboard and toolbar actions target.
-	frame_color := p.state.active ? th.color.primary : th.color.border
+	frame_color := pane_border_color(th^, p.state.active)
 	for e in pane_border_edges(b, p.state.active, int(scl(2))) {
 		rl.draw_rect(painter.r, {e.x, e.y, e.w, e.h}, frame_color)
 	}
