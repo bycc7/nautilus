@@ -8,6 +8,11 @@ package nautilus
 // for ("按照目录保存在一个文件夹内"), studyIndex.json carrying the server's own
 // bytes, and a zip whose entry names match the loose files.
 
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:net"
+import "core:thread"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -176,4 +181,188 @@ export_refuses_without_a_study :: proc(t: ^testing.T) {
 	defer state_destroy(&s)
 	testing.expectf(t, !export_start(&s),
 		"an export without a loaded study must be refused, not crash")
+}
+
+
+// ---------------------------------------------------------------------------
+// The export fetches in parallel.
+//
+// `export_run` called `http_get` once per instance, in series. A real study is
+// 300+ instances and every call opens a new TCP connection, so the wall time
+// was the sum of every round trip. The repository already carries a
+// `Fetch_Pool`; the export now drives it.
+
+// export_delay_pacs answers each instance after `delay_ms`, so a serial export
+// costs N*delay and a 6-way one costs about N/6*delay.
+Export_Delay_Pacs :: struct {
+	socket:  net.TCP_Socket,
+	port:    int,
+	acceptor: ^thread.Thread,
+	stop:    bool,
+	lock:    sync.Mutex,
+	index:   string,
+	dicom:   []u8,
+	delay_ms: int,
+	peak_in_flight: int,
+	in_flight:      int,
+	handlers: [dynamic]^thread.Thread,
+}
+
+@(private)
+export_delay_conn :: proc(t: ^thread.Thread) {
+	context = runtime.default_context()
+	arena: mem.Arena
+	mem.arena_init(&arena, make([]byte, 64 * 1024, runtime.default_allocator()))
+	context.temp_allocator = mem.arena_allocator(&arena)
+	defer {
+		mem.arena_free_all(&arena)
+		delete(arena.data, runtime.default_allocator())
+	}
+
+	cc := cast(^Fake_Pacs_Conn)t.data
+	pacs := cast(^Export_Delay_Pacs)cc.pacs
+	defer net.close(cc.client)
+
+	buf: [8192]u8
+	n, _ := net.recv_tcp(cc.client, buf[:])
+	req := string(buf[:max(n, 0)])
+
+	sync.lock(&pacs.lock)
+	pacs.in_flight += 1
+	if pacs.in_flight > pacs.peak_in_flight do pacs.peak_in_flight = pacs.in_flight
+	sync.unlock(&pacs.lock)
+
+	if pacs.delay_ms > 0 do time.sleep(time.Duration(pacs.delay_ms) * time.Millisecond)
+
+	body: []u8 = pacs.dicom
+	if strings.contains(req, "/study/json/index") do body = transmute([]u8)pacs.index
+	head := fmt.aprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n", len(body))
+	_, _ = net.send_tcp(cc.client, transmute([]u8)head)
+	_, _ = net.send_tcp(cc.client, body)
+
+	sync.lock(&pacs.lock)
+	pacs.in_flight -= 1
+	sync.unlock(&pacs.lock)
+}
+
+@(private)
+export_delay_run :: proc(t: ^thread.Thread) {
+	pacs := cast(^Export_Delay_Pacs)t.data
+	for {
+		sync.lock(&pacs.lock)
+		stop := pacs.stop
+		sync.unlock(&pacs.lock)
+		if stop do return
+
+		client, _, cerr := net.accept_tcp(pacs.socket)
+		if cerr != nil do continue
+		c := thread.create(export_delay_conn)
+		cc := new(Fake_Pacs_Conn)
+		cc^ = Fake_Pacs_Conn{pacs = cast(^Fake_Pacs)pacs, client = client}
+		c.data = cc
+		thread.start(c)
+		// Do NOT destroy here: the handler sleeps for `delay_ms`, and
+		// destroying the handle under a running thread is a use-after-free
+		// (it surfaced as every request looking serial — the handlers were
+		// killed before they could overlap). The thread frees itself.
+		append(&pacs.handlers, c)
+	}
+}
+
+@(private)
+export_delay_start :: proc(index: string, dicom: []u8, base, delay_ms: int) -> ^Export_Delay_Pacs {
+	pacs := new(Export_Delay_Pacs)
+	pacs.index = strings.clone(index)
+	pacs.dicom = dicom
+	pacs.delay_ms = delay_ms
+	for p in base ..< base + 40 {
+		sock, err := net.listen_tcp(net.Endpoint{
+			address = net.IP4_Address{127, 0, 0, 1}, port = p,
+		})
+		if err == nil {
+			pacs.socket = sock
+			pacs.port = p
+			break
+		}
+	}
+	if pacs.port == 0 do panic("export delay pacs: no free port")
+	pacs.acceptor = thread.create(export_delay_run)
+	pacs.acceptor.data = pacs
+	thread.start(pacs.acceptor)
+	return pacs
+}
+
+@(private)
+export_delay_stop :: proc(pacs: ^Export_Delay_Pacs) {
+	sync.lock(&pacs.lock)
+	pacs.stop = true
+	sync.unlock(&pacs.lock)
+	if p, e := net.dial_tcp(net.Endpoint{
+		address = net.IP4_Address{127, 0, 0, 1}, port = pacs.port,
+	}); e == nil {
+		net.close(p)
+	}
+	thread.join(pacs.acceptor)
+	thread.destroy(pacs.acceptor)
+	for c in pacs.handlers {
+		thread.join(c)
+		thread.destroy(c)
+	}
+	delete(pacs.handlers)
+	net.close(pacs.socket)
+	delete(pacs.index)
+	free(pacs)
+}
+
+@(private)
+export_delay_link :: proc(pacs: ^Export_Delay_Pacs) -> string {
+	return fmt.aprintf(
+		"http://127.0.0.1:%d/pacsviewer/study-viewer?studyUid=STUDY&orgCode=o" +
+		"&systemCode=s&pacsType=01&token=tk", pacs.port)
+}
+
+@(test)
+export_fetches_instances_in_parallel :: proc(t: ^testing.T) {
+	N :: 24
+	DELAY_MS :: 60
+
+	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
+	pacs := export_delay_start(fake_pacs_index(N), dicom, 50141, DELAY_MS)
+	defer export_delay_stop(pacs)
+
+	dir := "dl_par_out"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+
+	s := remote_e2e_state(8)
+	s.export_target_override = dir
+	defer state_destroy(&s)
+
+	s.remote.dialog.open = true
+	s.remote.dialog.link = export_delay_link(pacs)
+
+	sw := time.tick_now()
+	sync.lock(&update_calling_tests)
+	ns, _ := update(s, Msg{kind = .Remote_Download})
+	sync.unlock(&update_calling_tests)
+	s = ns
+	export_test_wait(&s, 2000)
+	elapsed := time.duration_milliseconds(time.tick_since(sw))
+
+	testing.expectf(t, s.export.err == "", "export failed: %s", s.export.err)
+	testing.expectf(t, s.export.zip_path != "", "the export must produce a zip")
+
+	sync.lock(&pacs.lock)
+	peak := pacs.peak_in_flight
+	sync.unlock(&pacs.lock)
+
+	// Six workers: the server must have seen several requests at once.
+	testing.expectf(t, peak >= 3,
+		"the export must fetch concurrently, peak in flight was %d", peak)
+	// Serial would be N*DELAY = 1440 ms; 6-way is ~240 ms. A generous bound
+	// keeps the test stable on a loaded machine while still failing outright
+	// for a serial implementation.
+	testing.expectf(t, elapsed < f64(N) * DELAY_MS / 2.0,
+		"%d instances at %d ms took %.0f ms — that is serial, not 6-way",
+		N, DELAY_MS, elapsed)
 }

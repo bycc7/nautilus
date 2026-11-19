@@ -13,7 +13,7 @@ import "core:fmt"
 import "core:os"
 import "core:mem"
 import "core:path/filepath"
-import "core:runtime"
+import "base:runtime"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -324,6 +324,11 @@ export_sanitize :: proc(s: string, allocator := context.allocator) -> string {
 	return strings.clone(out, allocator)
 }
 
+// EXPORT_WORKERS matches a browser's per-host connection cap. The hospital
+// PACS servers are small; more connections risk a throttle, fewer make a
+// 300-frame study slow for no gain.
+EXPORT_WORKERS :: 6
+
 // export_target_dir is the user's Downloads folder on every platform
 // (%USERPROFILE%\Downloads, ~/Downloads, XDG_DOWNLOAD_DIR), falling back to
 // the working directory when the OS cannot name one.
@@ -403,36 +408,92 @@ export_run :: proc(job: ^Export_Job) {
 		}
 	}
 
+	// Parallel fetch. Six workers match a browser's per-host connection cap:
+	// hospital PACS servers are small, and one connection per instance in
+	// series made a 300-frame study the sum of 300 round trips.
+	//
+	// The pool owns queueing and de-duplication; this loop only submits, then
+	// drains results and writes them. Writes stay on this thread — the worker
+	// threads never touch the filesystem, so there is no lock around `done`
+	// beyond the job's own.
+	pool := remote.fetch_pool_create(EXPORT_WORKERS)
+	defer remote.fetch_pool_destroy(pool)
+
+	// series_dir_for maps a result back to its folder without re-deriving it
+	// from the index (the pool hands back UIDs, not positions).
+	dirs := make(map[string]string, len(job.index.series), context.allocator)
+	defer {
+		for _, d in dirs do delete(d, context.allocator)
+		delete(dirs)
+	}
 	for rs in job.index.series {
 		dir_name := export_series_folder(rs, context.allocator)
-		defer delete(dir_name)
 		dir_path, _ := filepath.join({base, dir_name}, context.allocator)
+		delete(dir_name)
 		os.make_directory_all(dir_path)
-		defer delete(dir_path)
+		dirs[rs.uid] = dir_path
+	}
 
+	// Instance names, built up front: the pool hands back UIDs and the file
+	// name needs the instance number.
+	names := make(map[string]string, context.allocator)
+	defer {
+		for _, n in names do delete(n, context.allocator)
+		delete(names)
+	}
+	for rs in job.index.series {
 		for img in rs.images {
-			path := remote.instance_path(job.endpoint, rs.uid, img.uid)
-			res, herr := remote.http_get(job.endpoint.host, path, headers)
-			defer delete(path)
+			name := export_instance_name(img, context.allocator)
+			key := fmt.aprintf("%s/%s", rs.uid, img.uid, allocator = context.allocator)
+			names[key] = name
+		}
+	}
 
-			ok := herr == .None && res.status == 200 && len(res.body) > 0
-			if ok {
-				name := export_instance_name(img, context.allocator)
-				defer delete(name)
+	submitted := 0
+	for rs in job.index.series {
+		for img in rs.images {
+			remote.fetch_pool_submit(pool, job.endpoint, rs.uid, img.uid,
+				remote.Fetch_Priority.Rest)
+			submitted += 1
+		}
+	}
+
+	for submitted > 0 {
+		res := remote.fetch_pool_wait(pool, 30000)
+		if res.series_uid == "" {
+			// Timeout: the server stopped answering. Count what is left as
+			// failed rather than hanging the dialog forever.
+			sync.lock(&job.lock)
+			job.failed += submitted
+			job.done += submitted
+			sync.unlock(&job.lock)
+			break
+		}
+		submitted -= 1
+
+		ok := res.ok && res.bytes != nil && len(res.bytes) > 0
+		if ok {
+			key := fmt.aprintf("%s/%s", res.series_uid, res.image_uid,
+				allocator = context.allocator)
+			dir_path, has_dir := dirs[res.series_uid]
+			name, has_name := names[key]
+			delete(key)
+			if has_dir && has_name {
 				file_path, _ := filepath.join({dir_path, name}, context.allocator)
-				if werr := os.write_entire_file(file_path, res.body); werr != nil {
+				if werr := os.write_entire_file(file_path, res.bytes); werr != nil {
 					ok = false
 				}
 				delete(file_path)
+			} else {
+				ok = false
 			}
-			if res.body != nil do delete(res.body)
-			remote.headers_free(res.headers)
-
-			sync.lock(&job.lock)
-			job.done += 1
-			if !ok do job.failed += 1
-			sync.unlock(&job.lock)
 		}
+		if res.bytes != nil do delete(res.bytes)
+
+		sync.lock(&job.lock)
+		job.done += 1
+		if !ok do job.failed += 1
+		sync.unlock(&job.lock)
 	}
 
 	// Zip what landed, walking the folder so the archive always matches the

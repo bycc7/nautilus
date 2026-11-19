@@ -8,7 +8,7 @@ package nautilus
 // 队列；主线程每帧 drain 一次，这与 §4.2.1 的 SDL_PushEvent 语义等价，
 // 且让池在 headless 测试里可用。
 
-import "core:runtime"
+import "base:runtime"
 import "core:strings"
 import "core:time"
 import "core:sync"

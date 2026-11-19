@@ -11,7 +11,7 @@ package nautilus
 
 import "core:fmt"
 import "core:os"
-import "core:runtime"
+import "base:runtime"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"

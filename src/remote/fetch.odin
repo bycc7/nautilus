@@ -9,7 +9,7 @@ package remote
 //     before it costs bandwidth.
 
 import "core:mem"
-import "core:runtime"
+import "base:runtime"
 import "core:sync"
 import "core:thread"
 import "core:time"
