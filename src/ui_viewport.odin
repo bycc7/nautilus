@@ -260,7 +260,13 @@ angle_click :: proc(st: ^Angle_State, pt: [2]f64) -> bool {
 // probe_pixel fills the probe fields from the cached frame's raw bytes.
 probe_pixel :: proc(vp: ^Viewport_Window, frame: ^Cached_Frame, x, y: int) {
 	info := frame.info
-	idx := y * info.cols + x
+	vp.probe_xy = {x, y}
+	// The sample offset is pixel index times samples per pixel. Indexing
+	// `raw` by the pixel number alone is right only for a single-sample
+	// frame; on a colour image it read the green channel of an earlier
+	// pixel, so a dark pixel reported chroma (128) instead of its own value.
+	samples := max(info.samples, 1)
+	idx := (y * info.cols + x) * samples
 	raw: i64
 	switch info.bytes_per_sample {
 	case 1:

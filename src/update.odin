@@ -12,6 +12,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "core:thread"
 import rl "../vendor/skald"
 import sdl3 "vendor:sdl3"
 import "core:time"
@@ -115,10 +116,27 @@ state_destroy :: proc(s: ^App_State) {
 	// converted from and any socket still open.
 	remote_close_all(s)
 	if s.remote.dialog.link != "" do delete(s.remote.dialog.link)
+	// `err` is cloned by `update`, so teardown owns it. `status` is only ever
+	// a string literal ("正在读取索引…") — freeing it would free constant
+	// memory, which the tracker reports as a bad free.
+	if s.remote.dialog.err != "" do delete(s.remote.dialog.err)
 	if s.export_job != nil {
-		// The worker may still be writing; wait for it before the process
-		// (and the index it borrows) goes away.
-		export_poll(s)
+		// The worker still holds the index and writes into the cache's
+		// allocator; join it before anything below frees those. `export_poll`
+		// only harvests a *finished* job, so calling it twice was a guess —
+		// on a slow export it returned with the job still running and the
+		// frees below raced the worker.
+		job := s.export_job
+		thread.join(job.thread)
+		thread.destroy(job.thread)
+		sync.lock(&job.lock)
+		finished := job.finished
+		sync.unlock(&job.lock)
+		if !finished {
+			// It ended early (or never started work); mark it so nothing
+			// waits on it again.
+			export_finish(job, "")
+		}
 		export_poll(s)
 	}
 	if s.export.label != "" do delete(s.export.label)

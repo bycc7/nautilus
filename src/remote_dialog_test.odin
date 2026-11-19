@@ -12,6 +12,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import rl "../vendor/skald"
+import d "../vendor/dicom"
 import remote "remote"
 
 // Remote_Dialog_Fixture is a headless Skald context: the view tree is only
@@ -703,6 +704,7 @@ a_pending_download_shows_its_progress :: proc(t: ^testing.T) {
 	f.state.remote.dialog.open = true
 	f.state.export_pending = true
 	f.state.export.label = strings.clone("正在读取索引… 0/40")
+	defer delete(f.state.export.label)
 
 	rl.widget_store_frame_reset(&f.ws)
 	root := remote_dialog_view(&f.ctx, &f.state,
@@ -866,4 +868,53 @@ a_failed_export_clears_the_busy_state :: proc(t: ^testing.T) {
 		"a failed download must release the busy latch (err=%q)", s.export.err)
 	testing.expectf(t, s.remote.dialog.status == "",
 		"the stale status must go: %q", s.remote.dialog.status)
+}
+
+// ---------------------------------------------------------------------------
+// Teardown must own the dialog's strings.
+//
+// `state_destroy` freed `dialog.link` but not `dialog.err` or `dialog.status`,
+// so every session that reported a failure leaked both. The tests were
+// masking it by freeing them by hand.
+
+@(test)
+state_destroy_frees_the_dialog_strings :: proc(t: ^testing.T) {
+	// Leak-checked by the runner: the assertion is that teardown runs without
+	// the caller touching these fields.
+	s: App_State
+	frame_cache_init(&s.cache, 4, 1 << 20)
+	s.remote.dialog.link = strings.clone("http://host/x?studyUid=S")
+	s.remote.dialog.err = strings.clone("无法连接服务器")
+	s.remote.dialog.status = "正在读取索引…" // literal, never freed
+	state_destroy(&s)
+	testing.expect(t, true)
+}
+
+// ---------------------------------------------------------------------------
+// The probe reads the displayed pixel, not the raw byte at that index.
+//
+// `probe_pixel` indexed `frame.raw` as `y*cols + x`, which is the sample
+// offset only for a single-sample frame. On a 3-sample colour image it read
+// the green channel of an earlier pixel, and the readout showed chroma (128)
+// for a dark pixel.
+
+@(test)
+probe_reads_the_colour_pixel_at_the_cursor :: proc(t: ^testing.T) {
+	frame := Cached_Frame{}
+	frame.info.rows = 2
+	frame.info.cols = 2
+	frame.info.samples = 3
+	frame.info.bytes_per_sample = 1
+	frame.info.photometric = .RGB
+	// Two pixels: (10,20,30) and (40,50,60).
+	frame.raw = []u8{10, 20, 30, 40, 50, 60}
+	frame.window = d.Render_Options{center = 128, width = 256, valid_window = true}
+
+	vp: Viewport_Window
+	probe_pixel(&vp, &frame, 1, 0) // the second pixel
+	testing.expectf(t, vp.probe_xy.x == 1 && vp.probe_xy.y == 0,
+		"probe position, got %v", vp.probe_xy)
+	// The readout must be that pixel's R (40), not byte 1 of the buffer (20).
+	testing.expectf(t, vp.probe_real == 40,
+		"the probe must read the pixel under the cursor, got %.0f (want 40)", vp.probe_real)
 }

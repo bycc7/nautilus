@@ -42,6 +42,9 @@ Export_Job :: struct {
 	err:      string, // owned
 	zip_path: string, // owned; absolute path of the zip
 	thread:   ^thread.Thread,
+	// joined latches `thread.join`, so a teardown that waits for the worker
+	// and then harvests through `export_poll` does not join twice.
+	joined:   bool,
 	// heap is the mutex-guarded process allocator. A worker's
 	// `runtime.default_allocator()` shares the main thread's heap without
 	// its lock, so a `delete` here raced the UI's allocations and faulted.
@@ -149,8 +152,11 @@ export_poll :: proc(s: ^App_State) {
 		return
 	}
 
-	thread.join(job.thread)
-	thread.destroy(job.thread)
+	if !job.joined {
+		thread.join(job.thread)
+		thread.destroy(job.thread)
+		job.joined = true
+	}
 
 	s.export.active = false
 	export_set_label(&s.export, "")
