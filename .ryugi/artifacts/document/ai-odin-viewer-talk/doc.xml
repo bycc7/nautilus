@@ -1,0 +1,1211 @@
+<doc>
+  <h1 id="jD6JDaOk">用AI开发一个本地阅片器</h1>
+  <p id="Y9VigNeV">技术分享 · 阅读版 · 数据截至 2026-11-24。对应约 30 分钟的分享；讲者脚本（含时间分配与讲前准备）见仓库 <code>docs/2026-11-24-tech-share-ai-odin-dicom-viewer.md</code>。</p>
+  <h2 id="-XBRHFCo">摘要</h2>
+  <p id="0aLB4lHM"><b>问题</b>：现有阅片器（cornerstonejs + Electron）在几千层的序列上容易卡死，打开 DX 等单张大图时显示前卡顿几秒。</p>
+  <p id="nIGZVeDU"><b>做法</b>：用 Odin + Skald 重写为原生应用 <code>Nautilus</code>，并从零写了纯 Odin 的 DICOM 解析与解码库 <code>odin-dcm</code>；以 pydicom 为裁判，用真实临床语料收口。</p>
+  <p id="buATaaIH"><b>结果</b>：9,687 个文件的新语料全部通过结构/值对账（1,972,078 个值，0 跳过）和显示管线 oracle（9,686 PASS，1 个 pydicom 侧 skip）；解析 9,522 files/s、稳态 0 堆分配；库 83 项、应用 207 项测试全绿。</p>
+  <p id="o3lau4Hd"><b>结论</b>：换栈换的不是跑分，是内存上限与主线程的控制权。AI 把实现压到了天级，于是<b>验证成了新的瓶颈</b>。</p>
+  <alert id="EginlpLZ" type="note">
+    <p>文中每个数字都标了来源类型：<b>实测</b>（有命令输出）、<b>设计预算</b>（尚未实测）、<b>讲者观察</b>或<b>分析</b>（未在旧系统上做 profiler）。没有标注来源的数字不要当作实测引用。</p>
+  </alert>
+  <h2 id="ZWxr4Mpp">1. 背景：为什么要换栈</h2>
+  <p id="nLvaFkcc">当前在用的阅片器是 <b>cornerstonejs + Electron</b>。两个症状反复出现<footnote ref="1" />：</p>
+  <ul id="YaP1QcMs">
+    <li>打开超多图像的序列（几千层薄层 CT/MR）时容易卡死；</li>
+    <li>打开 DX/DR 等单张大图时，显示前有几秒卡顿。</li>
+  </ul>
+  <chart id="A-2XmZRv"><![CDATA[{"version":1,"type":"bar","title":"一个序列的原始像素量","x":"series","xLabel":"序列",
+    "series":[{"key":"mib","label":"原始像素"}],
+    "format":{"unit":" MiB","decimals":0},
+    "refs":[{"y":1024,"label":"Cornerstone 文档示例的整块预算（1 GB）"}],
+    "note":"按 Rows × Columns × 2 字节计算，不含文件头；取自 2026-11-24 新语料的技术标签画像",
+    "data":[{"series":"GE CT 1,884 层 512²","mib":942},{"series":"GE CT 1,065 层 512²","mib":532.5},{"series":"MR 3,000 层 256²","mib":375}]}]]></chart>
+  <p id="gi3hUe9z">Cornerstone3D 以整块共享预算管理 image 与 volume（文档示例是 1 GB），2D 图像是 volatile、按字节回收<footnote ref="2" />。序列一大，数千个 image 对象、TypedArray 与 GPU 纹理就要持续创建、回收、上传，同步清理与 V8 的 GC 停顿都落在 renderer 进程里。</p>
+  <p id="73iWk12U"><b>架构层面的归因</b>（分析，未在旧系统上做过 profiler）：</p>
+  <ul id="iyCnpyQI">
+    <li>Electron 至少是 main / renderer / GPU 三个进程，文件读取与像素传递往往要走 IPC；Chromium/V8 的内存模型让大块像素缓冲的生命周期更难精确控制。</li>
+    <li>单张大图那几秒，通常是&quot;解码 → 像素格式转换 → 调窗 → 纹理上传&quot;挤在同一条 JS 主线程上；千万像素级的图逐像素做一次浮点调窗，就足以吃掉好几帧。</li>
+    <li>两条合起来正是下一节七条红线的来由：<b>内存要有硬上限，主线程不能干重活</b>。</li>
+  </ul>
+  <alert id="xUEUlRui" type="warning">
+    <p><b>边界</b>：以上是架构归因而非实测结论。cornerstone 的生态、工具链与 Web 部署是它的强项；换栈只针对&quot;本地离线、超大序列、单张大图&quot;这个场景。DIMSE、DICOMweb 与 3D/MPR 是本项目的非目标。</p>
+  </alert>
+  <h2 id="amiKdwiH">2. 目标与验收：七条红线</h2>
+  <p id="-IpZ28xn">最初的核心诉求只有四条：</p>
+  <ul id="g48YB83j">
+    <li>拖入整个 CT 文件夹秒开看片；</li>
+    <li>打开 DX/DR 等单张大图像秒开；</li>
+    <li>验证 <code>odin-dcm</code> 对疑难临床片源的解码表现；</li>
+    <li>滚轮翻页与调窗零卡顿零掉帧。</li>
+  </ul>
+  <p id="BIYwYSJG">&quot;秒开&quot;被翻译成七条可测的红线。每条都有计时起点：拖放路径从 <code>t0(drop)</code> 算，冷启动从 <code>t0(launch)</code> 算，终点都是 Vulkan Present。</p>
+  <table id="ldUfmasL">
+    <tr>
+      <th>
+        <p>#</p>
+      </th>
+      <th>
+        <p>红线</p>
+      </th>
+      <th>
+        <p>数值（设计目标）</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>0</p>
+      </td>
+      <td>
+        <p>冷启动到主窗口首帧</p>
+      </td>
+      <td>
+        <p>≤ 100 ms</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>1</p>
+      </td>
+      <td>
+        <p>拖入 690 张的 CT 目录到首张图上屏</p>
+      </td>
+      <td>
+        <p>≤ 200 ms</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>2</p>
+      </td>
+      <td>
+        <p>打开单张 26 MB 的大图</p>
+      </td>
+      <td>
+        <p>≤ 120 ms</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>3</p>
+      </td>
+      <td>
+        <p>滚轮翻页，主线程单帧最长阻塞</p>
+      </td>
+      <td>
+        <p>≤ 8 ms</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>4</p>
+      </td>
+      <td>
+        <p>拖拽调窗全程</p>
+      </td>
+      <td>
+        <p>≤ 4 ms/帧；大图代理路径 ≤ 1 ms/帧</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>5</p>
+      </td>
+      <td>
+        <p>松手回到全分辨率</p>
+      </td>
+      <td>
+        <p>≤ 33 ms</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>6</p>
+      </td>
+      <td>
+        <p>空闲 10 秒后 CPU</p>
+      </td>
+      <td>
+        <p>0%</p>
+      </td>
+    </tr>
+  </table>
+  <p id="QKfZDYob">另一个做法是<b>语料就是事实来源</b>：四套本地语料钉死绝对路径，各管一件事——690 张 CT 专门计时，2,915 个临床文件管规模回归，163 个边缘样本管解码回归，2026-11-24 新增的三维性能 CT 管大规模薄层序列<footnote ref="3" />。性能红线只挂在第一套上。第四套语料是 9,687 个单帧未压缩的 <code>.dcm</code>、3.74 GiB、18 个序列，含 3,000 层 MR、1,884 层和 1,065 层 GE CT、14 个 Philips CT 序列。</p>
+  <alert id="X1b6w4m-" type="caution">
+    <p><b>达标情况要如实说</b>：红线是设计目标。大图拖拽时的低分辨率代理（proxy）尚未实现，所以超过 200 万像素的图，红线 4 和红线 5 没有保证；其余各条以分享前的实测为准。</p>
+  </alert>
+  <h2 id="9A6ss3tK">2.1 诚实的一面</h2>
+  <p id="VbXZo7vX">规范 v0.1 出来后做了一次外部评审，一次挑出 8 个问题：语料基准自相矛盾、首帧预算没有定义、早停机理描述错误、松手预算缺失、并发模型缺口、置信度夸大、没有降级路径等，v0.2 全部修订。其中&quot;早停机理描述错误&quot;值得单说：AI 凭印象描述了依赖库的行为，修订时改成读源码逐行核实。</p>
+  <h2 id="d37aMJUK">3. 技术选型：为什么是 Odin + Skald</h2>
+  <p id="RULYhmpS">规范第 2 节第一条就是：&quot;语言与 UI 框架：Odin 语言 + Skald 框架（SDL3 + Vulkan 1.3，Elm 架构）——<b>你的决定</b>。&quot;同节其余条目逐条标着&quot;按推荐采纳&quot;。选型者的理由：</p>
+  <blockquote id="R0FTetUb">
+    <p>&quot;Odin 是面向数据、以过程为核心的语言，本就带着游戏开发的基因；官方 <code>vendor:</code> 里对主流图形 API 都有官方库，SDL、GLFW、raylib 这些绑定也是官方维护，跟 GPU 打交道几乎不用另搭桥。阅片器的本体只有两件事：把 DICOM 这种按字节定义、结构化极强的数据解析出来，再把像素交给 GPU 显示；往后要做 MPR/VR，还要在 GPU 上建模渲染。这两件事正好都落在 Odin 的舒适区——显式的内存布局、没有隐藏的运行时、和 GPU 的直接交互。Skald 则是当时 Odin 生态里比较成熟的 UI 库，Elm 架构、SDL3 + Vulkan，UI 不用从零写。&quot;</p>
+  </blockquote>
+  <ul id="bWuO9aku">
+    <li><b>面向数据、过程式，对上 DICOM 的强结构。</b>DICOM 数据集就是 <code>(Tag, VR, Length, Value)</code> 的元素序列，长度、字节序、嵌套关系全写在字节里。Odin 官网把 &quot;data-oriented programming&quot; 与 &quot;low-level control over the memory layout&quot; 写进设计原则<footnote ref="4" />。落到本项目就是 <code>Element</code> 定长 32 B、<code>#assert(size_of(Element) == 32)</code>、扁平对象池与 <code>(offset, length)</code> 零拷贝视图。</li>
+    <li><b>官方 GPU 绑定，对上显示与后续建模。</b>官网列出对 OpenGL、Vulkan、Direct3D 11/12、Metal、wgpu、WebGL 的官方库，以及官方维护的 SDL2、GLFW、raylib 等绑定。本项目只用到 Skald 带的 SDL3 + Vulkan 1.3。MPR/VR 这类体渲染要把体数据组织成 GPU 友好的结构再画，面向数据的语言天然顺手——<b>但首版把 3D / MPR / MIP / VR 明确列为非目标</b>，这里说的是&quot;这条路以后走得通&quot;，不是&quot;已经做了&quot;。</li>
+    <li><b>Skald 是当时较成熟的 Odin UI 库。</b>Elm 架构（纯 <code>update</code> / <code>view</code>）+ SDL3 + Vulkan，UI 不用从零搭；也正因为主线程只跑消息循环，&quot;主线程零 I/O、零解码&quot;这条不变量才立得住。</li>
+    <li><b>归属与边界。</b>以上是选型者的判断，不是跑分结论。&quot;出身游戏开发&quot;是讲者的概括：官网确有 Games 与图形 API 板块，但没有这样一句官方定义。</li>
+  </ul>
+  <h3 id="-TA3bFye">备选长什么样</h3>
+  <chart id="RubJc76O"><![CDATA[{"version":1,"type":"bar","title":"解析吞吐（692 文件 / 375 MB）","x":"impl","xLabel":"实现",
+    "series":[{"key":"low","label":"下限"},{"key":"high","label":"上限"}],
+    "format":{"unit":" files/s","compact":true},
+    "highlight":"high",
+    "source":"odin-dcm README（-o:speed）",
+    "note":"比的是实现（mmap + 对象池 vs 每个元素一次堆分配），不是语言",
+    "data":[{"impl":"odin-dcm","low":8800,"high":11200},{"impl":"Rust dicom-object","low":2900,"high":3430},{"impl":"JS dicom-parser","low":2200,"high":2450},{"impl":"Go dicom","low":237,"high":244},{"impl":"pydicom","low":189,"high":221}]}]]></chart>
+  <table id="b5HSGTcR">
+    <tr>
+      <th>
+        <p>路线</p>
+      </th>
+      <th>
+        <p>结论</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><b>现状：cornerstonejs + Electron</b></p>
+      </td>
+      <td>
+        <p>换栈的动机，不是备选</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Python + pydicom</p>
+      </td>
+      <td>
+        <p>太慢，但留作裁判（见第 4 节）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Rust：dicom-rs，或 Tauri + WebView</p>
+      </td>
+      <td>
+        <p>冷启动要拉起 WebView2 子进程、解析 JS bundle、初始化 WebGPU；像素要跨 IPC 传给前端</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>JS：dicom-parser</p>
+      </td>
+      <td>
+        <p>没有解码器</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Go：suyashkumar/dicom</p>
+      </td>
+      <td>
+        <p>没有解码器</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>C/C++：DCMTK、GDCM</p>
+      </td>
+      <td>
+        <p>仓库内没有数据；成熟，但要维护 C 依赖的构建与 ABI（常识判断）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>Odin + Skald</b></p>
+      </td>
+      <td>
+        <p><b>选定</b></p>
+      </td>
+    </tr>
+  </table>
+  <p id="OYL0cUI_">两点提醒：规范里对标 OrthoRay（Rust + Rayon + Tauri 2 + WebGPU）时，Nautilus 一侧的数字（冷启动 30–60 ms 等）是<b>设计预算</b>，不是实测——那时还没有写代码。</p>
+  <h3 id="ggLuLYWK">两个痛点，逐条对照</h3>
+  <table id="OhsvkXA_">
+    <tr>
+      <th>
+        <p>旧栈症状</p>
+      </th>
+      <th>
+        <p>Odin 侧的做法</p>
+      </th>
+      <th>
+        <p>证据</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>几千层序列卡死</p>
+      </td>
+      <td>
+        <p>帧缓存硬上限 <b>256 帧且 ≤ 512 MB</b>，LRU + pin；目录索引用 <code>stop_before_tag</code> 跳过 26 MB 的 PixelData</p>
+      </td>
+      <td>
+        <p>新语料 9,687 帧全部解析/解码、扫描 981.6 ms（实测）；<code>dcmbench</code> 稳态 0 分配</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>DX 单张大图几秒卡顿</p>
+      </td>
+      <td>
+        <p><b>主线程零磁盘 I/O、零解码</b>：Decode_Pool ≤ 4 worker、各持一个 Document，<code>request_seq</code> 防过期；调窗走 64K LUT</p>
+      </td>
+      <td>
+        <p>18 个序列首帧最慢 41.6 ms（实测）；红线 2 是设计目标、未实测</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>内存与 GC 不可控</p>
+      </td>
+      <td>
+        <p>无 GC、无运行时；mmap + 对象池 + arena，<code>Element</code> 固定 32 B 只存 <code>(offset, length)</code></p>
+      </td>
+      <td>
+        <p><code>dcmbench</code> 9,522 files/s / 3.76 GB/s、稳态 0 堆分配（实测）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>多进程拷贝与冷启动</p>
+      </td>
+      <td>
+        <p>同进程：mmap → 解码 → LUT → Vulkan 纹理，无 IPC 拷贝；交付 8.6 MB exe + 2.8 MB <code>SDL3.dll</code></p>
+      </td>
+      <td>
+        <p>冷启动 30–60 ms vs WebView2 300–600 ms 是设计文档的<b>预算</b>，非实测</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>翻页 / 调窗掉帧</p>
+      </td>
+      <td>
+        <p>Elm 架构 <code>update</code> / <code>view</code> 只处理消息；过期结果只进缓存、不上屏</p>
+      </td>
+      <td>
+        <p>第 5 节三条不变量</p>
+      </td>
+    </tr>
+  </table>
+  <details id="b-gnAuPe" summary="Odin 实际给了什么，以及代价" open="false">
+    <p><b>实际得到（都能在仓库里指出来）</b></p>
+    <ul>
+      <li>手动内存加可插拔分配器：<code>context.allocator</code>、arena、<code>Document</code> 自有的对象池。</li>
+      <li>没有 GC 和运行时：交付物只有一个 exe 和一个 <code>SDL3.dll</code>。</li>
+      <li><code>vendor:</code> 集合直接带 SDL3 和 Vulkan 的绑定，不用另搭一套 C 构建系统。</li>
+      <li>编译期断言 <code>#assert</code>，以及 <code>#force_inline</code>（J2K 的 MQ 解码器靠它缩小了大部分与 OpenJPEG 的差距）。</li>
+      <li>测试运行器自带内存追踪，会报 leak 和 bad free。</li>
+      <li>一套代码三个平台：mmap 有 Windows 和 POSIX 两套实现，CI 三平台构建。</li>
+    </ul>
+    <p><b>代价</b></p>
+    <ul>
+      <li>生态缺口全是自己的活：没有 DICOM 库（所以有了 <code>odin-dcm</code>）、没有 zip 写入（自己写了 169 行）、没有 SVG 光栅化、当前构建没有 TLS。</li>
+      <li>编译器是 nightly，API 会变：<code>core:runtime</code> 改名 <code>base:runtime</code>，<code>os.read_entire_file</code> 换了签名。</li>
+      <li>优化级别是个坑：默认构建后端基本不优化，<code>-o:speed</code> 下解析从 5,400 升到 10,000 files/s。</li>
+      <li>AI 对小众语言不熟：规格 v1.0 的代码带着 Go 的口音，编译都过不了。</li>
+      <li>安全责任在人：指针、所有权、线程全靠自己。阅片器里崩过的地方，几乎全是所有权问题。</li>
+    </ul>
+  </details>
+  <p id="315N46r2"><b>结论</b>（推断）：选 Odin 是四件事叠在一起——面向数据与显式内存布局对上 DICOM 的强结构；官方 GPU 绑定对上像素显示，也给以后的 MPR/VR 留了路；Skald 相对成熟，UI 不用从零开始；没有运行时，分配策略才可控。换栈不是&quot;全面更快&quot;：J2K 单帧仍比 C/SIMD 慢 1.2–2.1 倍。</p>
+  <h2 id="3kV-iDO_">4. 从零写一个 DICOM 解析器</h2>
+  <h3 id="gg4B4Mip">难在哪</h3>
+  <codeblock id="S0A8mU7y" lang="text">偏移     内容
+0        128 字节 Preamble（可以没有）
+128      &quot;DICM&quot;
+132      文件元信息组 (0002,xxxx)，恒为 Explicit VR Little Endian
+         其中 (0002,0010) 写着传输语法 UID —— 它决定后面数据集怎么读
+…        数据集：一个接一个的 (gggg,eeee) VR 长度 值
+         (7FE0,0010) PixelData：原生裸字节，或者 不定长 + 偏移表 + N 个分片</codeblock>
+  <ul id="bRlfZJ5P">
+    <li><b>同一个数据集有多种编码。</b>隐式或显式 VR、小端或大端、外加 Deflate 压缩，全看文件头里那一个 UID。</li>
+    <li><b>序列和 Item 可以不定长、任意嵌套。</b>私有元素要先看 Private Creator 才知道它的 VR。</li>
+    <li><b>像素数据可能是压缩码流。</b>JPEG、JPEG-LS、JPEG 2000、RLE，多帧靠 Basic Offset Table 找边界。</li>
+    <li><b>现实世界比标准乱。</b>没有 Preamble 的裸数据集、大写扩展名、标着 JPEG 2000 实际不是 J2K 码流（PACS 加密导出）、没声明字符集的 GBK 医院名、把原生像素写成 Item 分片的 CT。</li>
+  </ul>
+  <h3 id="Pv2RKRs7">方法：把规范写成能落地的工程手册</h3>
+  <p id="K379zioq">规格书里的每个代码块都有 <code>&lt;!-- file: 路径 step:N --&gt;</code> 标记，一个不到 100 行的抽取脚本把它们变成可编译的源码树；每一步的&quot;通过标准&quot;都是在那份代码上实测得到的输出，不是设计意图。</p>
+  <mermaid id="nLWDu22t">flowchart LR
+    S0[&quot;Step 0–2&lt;br/&gt;游标·字典·全编码&quot;] --&gt; S3[&quot;Step 3–4&lt;br/&gt;Document·mmap·零分配&quot;]
+    S3 --&gt; S5[&quot;Step 5–7&lt;br/&gt;值与字符集·私有字典·RLE&quot;]
+    S5 --&gt; S8[&quot;Step 8–10&lt;br/&gt;J2K·JPEG·JPEG-LS&quot;]
+    S8 --&gt; S9[&quot;工业化&lt;br/&gt;现场语料·模糊测试·CI&quot;]
+    O[(&quot;pydicom 3.0.2&lt;br/&gt;+ 三层语料&quot;)] -. 裁判 .-&gt; S0</mermaid>
+  <table id="2qFdWLvj">
+    <tr>
+      <th>
+        <p>落地到</p>
+      </th>
+      <th>
+        <p>文件数</p>
+      </th>
+      <th>
+        <p><code>odin test dicom</code></p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>Step 0 游标、Preamble、元素扫描</p>
+      </td>
+      <td>
+        <p>10</p>
+      </td>
+      <td>
+        <p>4/4</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Step 1 PS3.6 字典</p>
+      </td>
+      <td>
+        <p>12</p>
+      </td>
+      <td>
+        <p>6/6</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Step 2 全部编码加差分验收</p>
+      </td>
+      <td>
+        <p>14</p>
+      </td>
+      <td>
+        <p>6/6</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Step 3 Document 句柄、mmap、零分配</p>
+      </td>
+      <td>
+        <p>18</p>
+      </td>
+      <td>
+        <p>10/10</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Step 5–7 值与字符集、私有字典、RLE</p>
+      </td>
+      <td>
+        <p>29</p>
+      </td>
+      <td>
+        <p>24/24</p>
+      </td>
+    </tr>
+  </table>
+  <p id="ADcW4ddH">八条契约（C1–C8）写进规格，也写进代码注释。三条最能说明问题：</p>
+  <ul id="f6KMkh2M">
+    <li><b>C1 游标边界</b>：所有偏移运算先升到 <code>u64</code>。防的是恶意长度 <code>0xFFFFFFFE</code> 在有符号 <code>int</code> 下回绕成负数，绕过检查。</li>
+    <li><b>C4 内存所有权</b>：<code>Document</code> 独占一切缓冲，<code>Element</code> 只存 <code>(offset, length)</code>，不存切片。</li>
+    <li><b>C6 结构可证</b>：&quot;游标停在文件末尾&quot;不能证明结构正确，必须和 pydicom 做结构差分。</li>
+  </ul>
+  <h3 id="95SrelzD">数据模型与零分配</h3>
+  <codeblock id="uF9fPWVf" lang="odin">Element :: struct {
+    tag:          Tag,
+    vr:           VR,
+    flags:        Element_Flags,
+    length:       u32,
+    value_offset: u64,    // 相对 Document.src
+    children:     Span,   // 序列指向 items，封装像素指向 fragments
+}
+#assert(size_of(Element) == 32)</codeblock>
+  <ul id="9vF9KZqk">
+    <li>一个元素固定 32 字节；元素、Item、分片各在一个扁平池里，子节点用连续的 <code>Span</code> 表示。</li>
+    <li>单遍后序扁平化：每层先把直接子元素暂存在 <code>Document</code> 自有的 scratch 栈上，层结束时整块拷进池。不二次扫描，不为每层单独分配。</li>
+    <li><code>document_reset</code> 只 <code>clear()</code> 不释放，容量保留，批量扫描暖机后不再分配。</li>
+    <li><code>stop_before_tag</code>：目录索引时在 PixelData 元素头之前就停，不去读那 26 MB。</li>
+    <li>资源预算：<code>Limits</code> 挡 deflate 炸弹，元素计数挡构造出来的巨型池。</li>
+  </ul>
+  <h3 id="OBHny0Qx">正确性怎么保证</h3>
+  <table id="J-OnM7la">
+    <tr>
+      <th>
+        <p>层</p>
+      </th>
+      <th>
+        <p>比什么</p>
+      </th>
+      <th>
+        <p>口径（裁判：pydicom 3.0.2）</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>结构</p>
+      </td>
+      <td>
+        <p>元素序列、顶层长度</p>
+      </td>
+      <td>
+        <p>完全一致</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>值</p>
+      </td>
+      <td>
+        <p>每个元素的解码值</p>
+      </td>
+      <td>
+        <p>完全一致；临床语料 209,066 个值</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>像素</p>
+      </td>
+      <td>
+        <p>解码后的字节</p>
+      </td>
+      <td>
+        <p>无损逐字节一致；有损 JPEG ≤ 3 LSB；9/7 小波用统计口径（p90 ≤ 参考量程的 15%）</p>
+      </td>
+    </tr>
+  </table>
+  <p id="leDRaF4D">模糊测试分结构、解码、码流三路，临床语料跑了 168 万个结构用例，0 崩溃。它抓到过一个真 bug：JPEG 解码器在码流帧尺寸大于 Rows×Columns 时越界写，已修复并补了回归测试。关掉边界检查还能再快 9–23%，但被拒绝了——这段代码解析的是不可信输入。并发契约不靠断言，专门写了 <code>dcmparallel</code> 来证明。</p>
+  <h3 id="KqKBujeI">结果</h3>
+  <table id="GZDirrH1">
+    <tr>
+      <th>
+        <p>指标</p>
+      </th>
+      <th>
+        <p>结果</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>稳态堆分配</p>
+      </td>
+      <td>
+        <p>0（其它实现每个元素一次）</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>内置解码器</p>
+      </td>
+      <td>
+        <p>RLE、JPEG、JPEG-LS、J2K（5/3 与 9/7）；Rust 库只有 JPEG，JS 和 Go 没有</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>单元测试</p>
+      </td>
+      <td>
+        <p>83 项全绿</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>一键验收</p>
+      </td>
+      <td>
+        <p>147 个钉死哈希的文件 + 692 个临床文件；显示管线 756 帧逐字节一致</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>新语料结构/值对账</p>
+      </td>
+      <td>
+        <p><b>9,687 ok / 0 failed / 0 skipped</b>，1,972,078 个值</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>新语料显示管线 oracle</p>
+      </td>
+      <td>
+        <p><b>9,686 PASS / 0 FAIL / 1 skip</b>（唯一 skip 是 RGB 截图，pydicom 无法对彩色调窗）</p>
+      </td>
+    </tr>
+  </table>
+  <chart id="cjCcS10G"><![CDATA[{"version":1,"type":"bar","title":"单帧解码耗时（越小越好）","x":"case","xLabel":"用例",
+    "series":[{"key":"odin","label":"odin-dcm"},{"key":"ref","label":"参照实现"}],
+    "format":{"unit":" ms","decimals":1},
+    "source":"odin-dcm README",
+    "note":"参照：JPEG 为 pydicom 栈（libjpeg-turbo），J2K 为 OpenJPEG。更大的 1955×1841 用例为 533 ms 对 420 ms",
+    "data":[{"case":"JPEG 无损 512²","odin":6.6,"ref":28},{"case":"J2K 5/3 512²","odin":19,"ref":16},{"case":"J2K 9/7 1024²","odin":40,"ref":19}]}]]></chart>
+  <p id="hTsd8MEK">坦白讲短板：J2K 比 OpenJPEG 慢 1.2–2.1 倍，因为对面是 C 加 SIMD，这边是标量实现。</p>
+  <chart id="neCSvfjQ"><![CDATA[{"version":1,"type":"bar","title":"新语料的结构/值对账覆盖（文件数）","x":"run","stacked":true,
+    "series":[{"key":"ok","label":"参与比较并通过"},{"key":"skipped","label":"被跳过"},{"key":"failed","label":"失败"}],
+    "format":{"unit":" 个文件","decimals":0},
+    "note":"第一版：pydicom 读不了 Philips 的私有 UN 元素，3,736 个文件整批跳过。打开 convert_wrong_length_to_UN 并登记 FD/UN 口径差之后，全部参与比较",
+    "data":[{"run":"第一版","ok":5950,"skipped":3736,"failed":1},{"run":"修正后","ok":9687,"skipped":0,"failed":0}]}]]></chart>
+  <p id="co7SbCs4">这张图本身就是一个教训：<b>验收器的&quot;跳过&quot;也是结果</b>。3,736 个 SKIP 看着诚实，其实把 38.6% 的语料从验收里拿掉了。</p>
+  <details id="UFMkSovl" summary="三个小故事" open="false">
+    <p><b>一、AI 的第一版编译都过不了。</b>规格 v1.0 的代码在 nightly 编译器上无法编译；修掉编译错误后，78 个语料文件挂了 48 个。v1.1 列了 18 条问题，每条都有实测证据。最典型的一条：把 Item 和定长元素一律当嵌套数据集递归，结果所有 JPEG、J2K、RLE 文件全部报 <code>Invalid_VR</code>。</p>
+    <p><b>二、验收器骗了我们三次。</b>模糊测试的遍历不是递归的，692 个临床文件其实只覆盖了顶层 2 个；pydicom 的 6 类宽松行为让 1,489 个文件被误判为失败；第三次就是上面那张图。所以规格里有一步是&quot;反例&quot;：故意把检查改坏，确认对账不再全过。</p>
+    <p><b>三、相关性从 0.004 到 0.99。</b>JPEG 2000 的 9/7 有损小波，一开始解码结果和 OpenJPEG 几乎不相关。根因是编码器和解码器的缩放不对称，高通分量每级回来时大了一倍；OpenJPEG 把这个 2 倍拆在两个地方补偿，缺一不可。两处都实现之后，中位误差归零。</p>
+  </details>
+  <h2 id="C1nCyQRh">5. 阅片器：在解析器之上搭工作台</h2>
+  <p id="bS9SMCWJ"><b>三条不变量，全工程严格执行</b></p>
+  <ol id="pM9H4VAM">
+    <li><b>主线程零磁盘 I/O、零解码。</b></li>
+    <li><b>跨线程零共享可变状态。</b>每个后台任务用自己的 <code>Document</code>。</li>
+    <li><b>序列号防过期。</b>每个视口一个单调递增的 <code>request_seq</code>，过期结果只进缓存，不上屏。</li>
+  </ol>
+  <mermaid id="ZSJo2xf3">flowchart LR
+    A[&quot;目录 / 文件 / 远程链接&quot;] --&gt; B[&quot;后台扫描·建树&lt;br/&gt;Patient → Study → Series → Image&quot;]
+    B --&gt; C[&quot;Decode_Pool&lt;br/&gt;最多 4 个 worker，各持一个 Document&quot;]
+    C --&gt; D[&quot;帧缓存&lt;br/&gt;256 帧且 ≤ 512 MB，LRU 加 pin&quot;]
+    D --&gt; E[&quot;64K LUT&lt;br/&gt;原始像素 → RGBA8&quot;]
+    E --&gt; F[&quot;GPU 纹理上传&quot;]
+    F --&gt; G[&quot;Skald 视口&lt;br/&gt;SDL3 + Vulkan&quot;]
+    M[&quot;主线程：只跑 update / view&quot;] -. 不碰磁盘和解码 .-&gt; C</mermaid>
+  <mermaid id="BwiY-kg_">sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant M as 主线程 update / view
+    participant S as 后台扫描
+    participant P as Decode_Pool 最多 4 个 worker
+    participant C as 帧缓存 256 帧 / 512 MB
+    participant G as GPU Vulkan
+    U-&gt;&gt;M: 拖入目录，计时起点 t0(drop)
+    M--)S: 递归扫描，PixelData 之前早停
+    S--&gt;&gt;M: Patient → Study → Series → Image 树
+    M--)P: 请求首帧，request_seq = N
+    P-&gt;&gt;P: 各持一个 Document 解码
+    P-&gt;&gt;C: 原始像素入缓存，LRU 加 pin
+    C--&gt;&gt;M: 结果带回，seq 过期则只进缓存
+    M-&gt;&gt;G: 64K LUT 映射，纹理上传，Present
+    Note over M,G: 主线程不碰磁盘、不解码</mermaid>
+  <p id="szmGh0c_">几个关键选择：</p>
+  <ul id="gAzOOh8m">
+    <li><b>调窗走查表不走浮点。</b>16 位样本只有 65,536 种取值，换一次窗宽窗位只重建一张 64K 的表，每个像素一次查表。</li>
+    <li><b>自建常驻解码池</b>，不用框架自带的&quot;一次调用一个线程&quot;。滚轮翻页时每秒几十次建线程、销毁线程，本身就是卡顿源。</li>
+    <li><b>远程检查加载是独立包。</b>规范 v2 拆成 9 个任务，每个任务写明了目标、涉及文件、对外接口、<b>先失败的测试</b>、验证命令。</li>
+  </ul>
+  <h3 id="MSZ4i1pr">用第四套语料压过一次</h3>
+  <p id="EJ4RL0W1">无头实测，机器空闲时测：</p>
+  <table id="3kCwMrpT">
+    <tr>
+      <th>
+        <p>命令</p>
+      </th>
+      <th>
+        <p>结果</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>--self-test --dir</code> 整个语料</p>
+      </td>
+      <td>
+        <p>扫描 <b>981.6 ms</b>；9,687 文件 / 18 序列；18 个序列的首帧全部解码，最慢 41.6 ms；9,687 帧全部解析、全部解码</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>--self-test --dir</code> 3,000 层 MR 序列</p>
+      </td>
+      <td>
+        <p>扫描 382.0 ms；首帧 1.0 ms；3,000 帧全部解析/解码</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>dcmbench --passes=3 --mmap</code></p>
+      </td>
+      <td>
+        <p><b>9,522 files/s、3,763.5 MB/s</b>，0 错误，稳态 0 堆分配</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>dcmbench --passes=3 --read</code></p>
+      </td>
+      <td>
+        <p>5,504 files/s、2,175.4 MB/s，0 错误，稳态 0 堆分配</p>
+      </td>
+    </tr>
+  </table>
+  <p id="14A3TNRx">自测对整份语料报 <code>FAIL scan took 981.6 ms (budget 400 ms)</code>：400 ms 是当初按 690 张 CT 定的预算，不是程序出错。这正好说明<b>红线必须和语料绑定</b>——换一套 14 倍大的语料，预算本身就要重新谈。</p>
+  <details id="L4qYJQ-M" summary="远程加载被推翻重写的经过，以及无头入口" open="false">
+    <p>9 个任务 31 分钟提交完，规范随即标记为&quot;已实现&quot;。9 分钟后架构被推翻：线程版跨线程释放 arena 内存导致间歇段错误，四次修复未果，改成单线程非阻塞状态机。代价是翻页时取图串行。</p>
+    <p>给 GUI 留的无头入口：<code>--self-test --dir</code>、<code>--self-test</code> 单文件、<code>--dump-rgba</code>、<code>--dump-tags</code>、<code>--load-self-test</code>（远程链接）、<code>--remote-self-test</code>。AI 没法操作窗口，但能跑这些命令自己验证。</p>
+  </details>
+  <h2 id="8KKZ-xsb">6. AI 协作复盘：数字与翻车</h2>
+  <table id="Ca7iTVDE">
+    <tr>
+      <th>
+        <p>指标</p>
+      </th>
+      <th>
+        <p>值</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>阅片器提交总数</p>
+      </td>
+      <td>
+        <p>83，跨 5 天</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>标题以 <code>fix</code> 开头</p>
+      </td>
+      <td>
+        <p>23</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>远程加载&quot;已实现&quot;之后的 37 个提交</p>
+      </td>
+      <td>
+        <p>25 个是修复或重写</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>链接输入框</p>
+      </td>
+      <td>
+        <p>1 个功能提交后跟 4 个修复，跨 2 小时 50 分</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>导出功能</p>
+      </td>
+      <td>
+        <p>1 个功能提交后，28 小时内跟了 7 个专门修复</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>Vulkan 探测</p>
+      </td>
+      <td>
+        <p>第 1 版让所有机器都打不开，19 分钟后出第 2 版</p>
+      </td>
+    </tr>
+  </table>
+  <p id="Nmc6nPJK">模式很清楚：<b>功能落地很快，然后靠真实使用里报出的问题一点点磨。</b></p>
+  <table id="GzNnaEZu">
+    <tr>
+      <th>
+        <p>现象</p>
+      </th>
+      <th>
+        <p>教训</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>输入框光标总跳回开头，第一次修没用</p>
+      </td>
+      <td>
+        <p>AI 的第一个根因假设经常是错的。真因是工具栏和弹窗的控件 ID 撞了</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>一张彩色超声图全黑，其实是三个独立缺陷</p>
+      </td>
+      <td>
+        <p>复杂症状可能有多个根因，一个一个证</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>加了 Vulkan 探测，结果有显卡的机器也打不开</p>
+      </td>
+      <td>
+        <p>要验证用户真正运行的那个产物：解压后的 zip，不是工作目录里的 exe</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>点下载就崩，本地怎么测都不崩</p>
+      </td>
+      <td>
+        <p>测试夹具是 200 字节的假数据，真实实例是 225 KB</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>&quot;回退到旧代码再测也通过，所以假设被证伪&quot;</p>
+      </td>
+      <td>
+        <p>那三次回退根本没生效——文件是 CRLF，替换串是 LF</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>1-bit 图每 8 个像素被镜像；16 位分段调色板只有 16.5% 的像素和 pydicom 一致</p>
+      </td>
+      <td>
+        <p>测试全绿，因为语料里根本没有这两种文件。<b>测试绿 ≠ 覆盖到</b>，把真实样本接进 oracle 才露出来</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>新语料里有一层 CT 打不开</p>
+      </td>
+      <td>
+        <p>PixelData 之后多了 4 字节垃圾；pydicom 容忍，解析器报 <code>Unexpected_EOF</code>。<b>严格不等于正确</b>，要看用户会不会因此丢一帧</p>
+      </td>
+    </tr>
+  </table>
+  <p id="KwfOhtxp">还有一笔：为适配新 vendor 收拢帧缓冲释放路径时，拿提交里的旧版本跑了一次基线对比，发现旧代码的三个释放点都漏了调色板通道，共 15 条泄漏——同样是功能测试看不出来的。</p>
+  <h2 id="JR8SjnDG">7. AI 使用技巧与 Ryugi 工作流</h2>
+  <p id="IGqACKOG">十二条技巧，每一条都对应本项目里一次真实的成功或翻车：</p>
+  <ol id="MtAjuHCG">
+    <li><b>规格先行，而且规格要能落地、能验收。</b>解析器规格的代码块可以抽出来编译，每一步有测试数。只有设计意图的文档，AI 也只会给你设计意图。</li>
+    <li><b>给 AI 一个裁判。</b>让它和 pydicom 逐字节、逐值对账，而不是问它&quot;对不对&quot;。裁判自己也要校准。</li>
+    <li><b>验收器自己也要被测。</b>修复前后测试都通过，说明测试无效。要有一个&quot;故意改坏、确认对账变红&quot;的反例。</li>
+    <li><b>语料分层，并且用真实规模。</b>200 字节的假数据永远发现不了 256 KB arena 被撑爆的问题。</li>
+    <li><b>分阶段落地，每阶段可回退。</b>AI 一次做太多，错了就全错。</li>
+    <li><b>把 AI 说的&quot;已修复&quot;当成假设。</b>先复现、再插桩取证、再给根因。对照实验要先证明前提成立——回退之后先 <code>grep</code> 一下确实回退了。</li>
+    <li><b>验证用户真正会运行的东西。</b>构建脚本、打包脚本、解压后的产物、没有显卡的机器。静默失败比崩溃更糟。</li>
+    <li><b>给 GUI 程序留无头入口。</b>AI 合成不了鼠标键盘，但能跑 <code>--self-test</code>、能比对导出的像素缓冲。</li>
+    <li><b>把不变量写进代码，不要只写在聊天里。</b><code>#assert</code>、<code>dcmbench</code> 里断言稳态 0 分配。聊天记录会丢，代码和文档不会。</li>
+    <li><b>把记忆外置到仓库。</b>这个项目的对话历史中途被压缩掉了约 340 万字符；工作能接着做，靠的是规格文档、任务进度文件、提交信息里写清的根因和验证。</li>
+    <li><b>约束 AI 的副作用。</b>行尾混用让 AI 的替换悄悄失效；测试用了包级全局变量，并行时把导出文件写进了真实的&quot;下载&quot;文件夹；一次误 <code>git checkout</code> 冲掉了别的会话没提交的修改（推断）。</li>
+    <li><b>人定目标、红线和选型，并提供真实环境的反馈；AI 负责实现、移植、测试、文档和重构。</b></li>
+  </ol>
+  <table id="QxpBjQ47">
+    <tr>
+      <th>
+        <p />
+      </th>
+      <th>
+        <p>适合交给 AI</p>
+      </th>
+      <th>
+        <p>人要盯住</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>实现</p>
+      </td>
+      <td>
+        <p>从 libjpeg-turbo、OpenJPEG、CharLS 移植解码器；从 pydicom 和 CPython 生成字典表；写模糊测试器和基准脚本</p>
+      </td>
+      <td>
+        <p>所有权、线程、生命周期</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>验证</p>
+      </td>
+      <td>
+        <p>写测试、跑测试、做差分对账</p>
+      </td>
+      <td>
+        <p>测试是否代表真实世界</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>判断</p>
+      </td>
+      <td>
+        <p>给出带标注的推荐方案</p>
+      </td>
+      <td>
+        <p>什么算做对了</p>
+      </td>
+    </tr>
+  </table>
+  <p id="wmTVpNhP">真实反馈长什么样：一张截图、一段 <code>vulkaninfo</code> 的输出、一句&quot;点下载会崩&quot;。没有这些，上面那张表里的问题一个都不会出现，也不会消失。</p>
+  <h3 id="D96RcF6Q">工具链：推荐 Ryugi</h3>
+  <p id="RXGq3MWx">Ryugi 是一组按阶段路由的 skill，每个阶段只管一件事：</p>
+  <table id="-1aGut_i">
+    <tr>
+      <th>
+        <p>阶段</p>
+      </th>
+      <th>
+        <p>Skill</p>
+      </th>
+      <th>
+        <p>管住什么</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>想做什么还没想清</p>
+      </td>
+      <td>
+        <p><code>brainstorming</code></p>
+      </td>
+      <td>
+        <p>一轮一轮问，只问会改变实现的问题；写成设计文档，批准后才动手</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>设计要给人看</p>
+      </td>
+      <td>
+        <p><code>artifacts</code></p>
+      </td>
+      <td>
+        <p>把文档、画板、页面起在本地服务器，人在浏览器里逐条批注</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>规格已批准</p>
+      </td>
+      <td>
+        <p><code>executing-specs</code></p>
+      </td>
+      <td>
+        <p>按任务文件逐个落地，每个任务带先失败的测试与验证命令</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>写实现代码</p>
+      </td>
+      <td>
+        <p><code>test-driven-development</code></p>
+      </td>
+      <td>
+        <p>先红后绿，哪怕人说&quot;别讨论了直接写&quot;</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>报错、测试失败</p>
+      </td>
+      <td>
+        <p><code>systematic-debugging</code></p>
+      </td>
+      <td>
+        <p>先复现、取证，再提修复方案</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>说&quot;做完了&quot;之前</p>
+      </td>
+      <td>
+        <p><code>verifying</code></p>
+      </td>
+      <td>
+        <p>必须跑过证明它的命令，读过完整输出</p>
+      </td>
+    </tr>
+  </table>
+  <p id="spX3mN8S">里面最值钱的一条是 <b>Evidence Before Claims</b>：在说&quot;完成 / 修好 / 通过&quot;之前，以及提交、推送、开 PR 之前，要在<b>当前会话里</b>跑一遍证明它的命令、读完整输出。本项目就撞上过：vendor 更新后 <code>render_palette8</code> 多了一个参数，构建其实失败了，但目录里还留着旧 exe——只看命令输出的末尾几行会把它当成成功。</p>
+  <p id="WmZkq7wg">它在仓库里留下的痕迹可以直接打开：<ref document="nautilus-viewer" to="SyD6jSExt6gzJbBFl2903">阅片器设计文档</ref>（七条红线与一次 8 个问题的外部评审）和 <ref document="remote-study-load" to="3zqdKKB37SusLExpUqCzt">远程检查加载设计</ref>（9 个任务与被推翻重写的经过）。为什么推荐：它管的不是&quot;怎么写代码&quot;，而是 AI 最容易省掉的三件事——需求没问清就动手、改完不验证、长任务把上下文丢了。</p>
+  <details id="HveZVGZk" summary="给 AI 下指令的几个固定说法" open="false">
+    <table>
+      <tr>
+        <th>
+          <p>场景</p>
+        </th>
+        <th>
+          <p>说法</p>
+        </th>
+      </tr>
+      <tr>
+        <td>
+          <p>需求不清</p>
+        </td>
+        <td>
+          <p>&quot;先读仓库，读完再问；只问会改变实现的问题，其余给出你的默认决定并标注&quot;</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>开始实现</p>
+        </td>
+        <td>
+          <p>&quot;先写一个会失败的测试，看我确认它失败，再写实现&quot;</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>排查问题</p>
+        </td>
+        <td>
+          <p>&quot;先复现，再加探针取证，最后才提修复方案；一次只验一个假设&quot;</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>声称完成</p>
+        </td>
+        <td>
+          <p>&quot;附上你跑过的命令和输出；没验证的部分明确写出来&quot;</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>长任务</p>
+        </td>
+        <td>
+          <p>&quot;拆成任务文件，每个任务带目标、文件、接口、先失败的测试、验证命令&quot;</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>规格评审</p>
+        </td>
+        <td>
+          <p>&quot;让另一个评审者挑刺，并说明这次核对的置信度边界&quot;</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>工作流</p>
+        </td>
+        <td>
+          <p>&quot;用 Ryugi：先 brainstorming，规格批准后再 executing-specs，写完做 verifying&quot;</p>
+        </td>
+      </tr>
+    </table>
+  </details>
+  <h2 id="m3ZbkP-j">8. 结语与下一步</h2>
+  <ul id="RhC38c48">
+    <li>小众语言加 AI 是可行的，前提是你清楚自己买的是什么：一个完全可控的依赖面，外加一笔要自己补的生态缺口。</li>
+    <li>写解析器最难的不是语法，是现实世界。先找裁判，分阶段逼近，把不变量写进代码，再用真实语料收口。</li>
+    <li>AI 把实现的时间压到了天级，于是<b>验证成了新的瓶颈</b>。人在这条链上的价值，从写代码移到了定义&quot;什么算对&quot;，以及盯住真实世界里的那个产物。</li>
+  </ul>
+  <h3 id="P5QeQfu5">现状与下一步（建议，待拍板）</h3>
+  <table id="74WSwNpR">
+    <tr>
+      <th>
+        <p>优先级</p>
+      </th>
+      <th>
+        <p>事项</p>
+      </th>
+      <th>
+        <p>依据</p>
+      </th>
+      <th>
+        <p>成本</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p>1</p>
+      </td>
+      <td>
+        <p>修 <code>session_prefetch_queues_a_whole_series</code></p>
+      </td>
+      <td>
+        <p><code>odin test src/remote</code> 30 项里唯一的失败（期望排队 2，实际 0）；修完才能说&quot;两个仓库全绿&quot;</p>
+      </td>
+      <td>
+        <p>小，半天内</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>2</p>
+      </td>
+      <td>
+        <p>把新语料纳入固定验收</p>
+      </td>
+      <td>
+        <p>9,687 个文件、1,972,078 个值目前只手工跑过一次，没进 <code>verify.py</code> 的语料清单和哈希固定</p>
+      </td>
+      <td>
+        <p>小</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>3</p>
+      </td>
+      <td>
+        <p>实现大图 proxy</p>
+      </td>
+      <td>
+        <p>设计文档里 2026-11-16 暂缓的 TODO：超过 200 万像素的图拖拽时仍整帧重映射上传，红线 4、5 无保证。方案已写好（长边 ≤ 1024 的双纹理、松手预算 13–20 ms、上下半帧降级）</p>
+      </td>
+      <td>
+        <p>大：动显示管线与纹理路径，多天</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p>4</p>
+      </td>
+      <td>
+        <p>分享前复测七条红线并试讲</p>
+      </td>
+      <td>
+        <p>红线目前多为设计目标；30 分钟版新加了背景与选型理由，需要实讲卡时间；投屏内容逐张脱敏</p>
+      </td>
+      <td>
+        <p>小</p>
+      </td>
+    </tr>
+  </table>
+  <p id="nkIJk-tR">被问到时要如实说的现状：J2K 单帧比 C/SIMD 慢 1.2–2.1 倍；大图 proxy 未实现；<code>src/remote</code> 有 1 个历史遗留的失败测试。</p>
+  <details id="F2O98oNK" summary="附录 A：数据出处" open="false">
+    <table>
+      <tr>
+        <th>
+          <p>数字</p>
+        </th>
+        <th>
+          <p>出处</p>
+        </th>
+      </tr>
+      <tr>
+        <td>
+          <p>解析器手写 7,473 行、测试 3,863 行、83 项；命令行 1,756 行</p>
+        </td>
+        <td>
+          <p><code>odin-dcm/dicom/*.odin</code> 行数统计、<code>odin test dicom</code>（2026-11-24）</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>阅片器应用 10,499 行、测试 7,580 行、207 项（remote 包另有 30 项）</p>
+        </td>
+        <td>
+          <p><code>src/</code> 行数统计、<code>odin test src</code>（2026-11-24，空闲机器）</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>吞吐 8,800–11,200 files/s；JPEG 无损 6.6 对 28 ms；J2K 5/3 19 对 16 ms、533 对 420 ms；9/7 40 对 19 ms</p>
+        </td>
+        <td>
+          <p><code>odin-dcm/README.md</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>113 万模糊测试用例 0 崩溃；756 帧逐字节一致</p>
+        </td>
+        <td>
+          <p><code>odin-dcm/README.md</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>v1.0 编译失败、48/78 失败、18 条修订；分阶段落地表、契约 C1–C8</p>
+        </td>
+        <td>
+          <p><code>odin-dcm/docs/ODIN_DICOM_SPEC.md</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>相关性 0.004 到 0.99；168 万结构用例 0 崩溃</p>
+        </td>
+        <td>
+          <p><code>odin-dcm/docs/INDUSTRIALIZATION.md</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>新语料结构/值对账 9,687/9,687、1,972,078 个值、0 跳过</p>
+        </td>
+        <td>
+          <p><code>tools/oracle_diff.py</code>，打开 <code>convert_wrong_length_to_UN</code> 并登记 FD/UN 口径差之后</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>新语料显示管线 oracle 9,686 PASS / 1 skip</p>
+        </td>
+        <td>
+          <p><code>tools/oracle_render.py</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>扫描 981.6 ms / 3,000 层 382.0 ms / 首帧最慢 41.6 ms</p>
+        </td>
+        <td>
+          <p><code>nautilus.exe --self-test --dir</code>（2026-11-24，空闲机器）</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>解析 9,522 files/s（mmap）、5,504 files/s（read），稳态 0 分配</p>
+        </td>
+        <td>
+          <p><code>dcmbench --passes=3</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>1-bit 99.33%→100%；ALOKA 16 位分段调色板 16.5%→100%；15 条调色板泄漏</p>
+        </td>
+        <td>
+          <p><code>--dump-rgba</code> 与 pydicom 逐像素比较；HEAD 与改动后的内存追踪对比</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>上游 <code>verify.py</code> 14/14</p>
+        </td>
+        <td>
+          <p>2026-11-24 最终代码运行</p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>七条红线、计时起点、外部评审 8 个问题、proxy 的 TODO</p>
+        </td>
+        <td>
+          <p><code>docs/ryugi/specs/2026-11-13-nautilus-viewer-design.md</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>83 个提交、23 个 fix；9 个任务 31 分钟后改单线程状态机</p>
+        </td>
+        <td>
+          <p><code>git log</code>；<code>.ryugi/sdd/2026-11-17-remote-study-load-design/</code></p>
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <p>64K LUT 建表 &lt; 0.05 ms、13.6 MP 帧约 3 ms</p>
+        </td>
+        <td>
+          <p><code>src/display_pipeline.odin</code> 注释中的量级，非本次实测</p>
+        </td>
+      </tr>
+    </table>
+  </details>
+  <details id="DwtekndE" summary="附录 B：预期问答" open="false">
+    <ul>
+      <li><b>为什么不用 DCMTK 或 GDCM？</b>它们成熟。我们选的是零运行时依赖和完全可控的内存策略，愿意为此自己写。如果没有这两个硬需求，用现成库更划算。</li>
+      <li><b>为什么不继续优化 cornerstonejs + Electron？</b>两个症状指向的都是控制权：内存要有硬上限、回收时机可预测；主线程不做解码和逐像素调窗。这两件事在带 GC 的 JS 运行时加多进程浏览器里只能靠缓存策略和 worker 去绕，Odin 里可以直接写成常量和断言。如果团队要的是 Web 部署和现成生态，继续优化旧栈更划算。</li>
+      <li><b>AI 写的解析器怎么敢用？</b>靠三层对账、百万级模糊测试和资源预算，不是靠 AI 自信。另外它是阅片和诊断前端的工具，不是医疗器械。</li>
+      <li><b>J2K 为什么比 OpenJPEG 慢？</b>对面是 C 加 SIMD，这边是标量实现；差距在逆小波变换最大的 9/7 情形最明显。</li>
+      <li><b>为什么解析器要容忍文件末尾的 4 字节垃圾？</b>代价是阅片器丢掉一整层图像，而那 4 字节放不下一个元素头、不属于任何元素。严格性留给值被截断、Item 内部不完整这些真会丢数据的地方，并用 <code>Warning_Kind.Trailing_Bytes</code> 把宽松处理记下来。</li>
+      <li><b>AI 解决不了的问题怎么办？</b>换策略或者人介入。线程版的 arena 释放问题修了四次没修好，最后是放弃那个架构。</li>
+      <li><b>患者数据怎么办？</b>语料全部留在本地，仓库不收患者数据和二进制。</li>
+    </ul>
+  </details>
+  <footnote-section id="OLvqOgkt">
+    <def ref="1">讲者 2026-11-24 提供的现状观察。本项目没有在旧系统上做过 profiler。</def>
+    <def ref="2">Cornerstone3D Cache 文档（cornerstonejs.org/docs/concepts/cornerstone-core/cache）；Electron IPC 文档（electronjs.org/docs/latest/tutorial/ipc）。</def>
+    <def ref="3">第四套语料为本地目录 D:/dcm/2026-11-24-11-28-30-三维性能测试-CT，只读取技术标签，不含患者字段。</def>
+    <def ref="4">Odin 官网 odin-lang.org：&quot;data-oriented programming&quot;、&quot;low-level control over the memory layout&quot;、&quot;Batteries Included&quot; 的官方图形 API 列表。</def>
+  </footnote-section>
+</doc>
+
