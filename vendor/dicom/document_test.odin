@@ -243,3 +243,45 @@ test_open_file_opts_stops_before_pixel_data :: proc(t: ^testing.T) {
 	_, pixel_ok = document_find(&doc, TAG_PIXEL_DATA)
 	testing.expect(t, pixel_ok, "full parse must keep PixelData")
 }
+
+// A file whose last few bytes cannot hold an element header is not a broken file: the
+// dataset is complete and the tail is junk. One slice of a 1,884-slice CT series in the
+// clinical corpus ends with four stray bytes after PixelData; refusing it blanked the slice.
+@(test)
+test_trailing_bytes_after_the_last_element :: proc(t: ^testing.T) {
+	pixel := make([]u8, 4 * 4 * 2)
+	defer delete(pixel)
+	clean := build_native_pixel_file(4, 4, 1, 16, 0, .Little, "1.2.840.10008.1.2.1", pixel)
+	defer delete(clean)
+
+	buf := make([dynamic]u8, 0, len(clean) + 4)
+	defer delete(buf)
+	append(&buf, ..clean[:])
+	append(&buf, 0xF8, 0x30, 0xF8, 0x30)
+	tail := len(clean)
+
+	doc: Document
+	document_init(&doc)
+	defer document_destroy(&doc)
+	testing.expect_value(t, document_parse_buffer(&doc, buf[:]), Parse_Error.None)
+
+	ref: Document
+	document_init(&ref)
+	defer document_destroy(&ref)
+	testing.expect_value(t, document_parse_buffer(&ref, clean[:]), Parse_Error.None)
+	testing.expect_value(t, len(document_root(&doc)), len(document_root(&ref)))
+	_, pixel_ok := document_find(&doc, TAG_PIXEL_DATA)
+	testing.expect(t, pixel_ok, "the complete PixelData element is kept")
+	testing.expect(t, !doc.stopped, "a complete dataset is not an early stop")
+	testing.expect_value(t, len(doc.warnings), 1)
+	testing.expect_value(t, doc.warnings[0].kind, .Trailing_Bytes)
+	testing.expect_value(t, doc.warnings[0].offset, u32(tail))
+	testing.expect_value(t, len(ref.warnings), 0)
+
+	// A header scan peeks at the next tag before every element; with a tail too short to
+	// hold one, the peek must not be what refuses the file.
+	append(&buf, 0x30) // five stray bytes
+	testing.expect_value(t, document_parse_buffer_opts(&doc, buf[:], Tag{0xFFFF, 0xFFFF}), Parse_Error.None)
+	testing.expect(t, !doc.stopped, "no element reaches the stop tag, so the scan runs into the tail")
+	testing.expect_value(t, doc.warnings[0].offset, u32(tail))
+}

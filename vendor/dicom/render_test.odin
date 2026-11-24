@@ -85,7 +85,7 @@ test_render_ybr422_expand_neutral_chroma :: proc (t: ^testing.T) {
 	// Y0=100 Y1=100, Cb=Cr=128 -> both pixels are (100,100,100).
 	src := [4]u8{100, 100, 128, 128}
 	dst: [6]u8
-	testing.expect(t, render_expand_ybr422(src[:], dst[:], 2))
+	testing.expect(t, render_expand_ybr422(src[:], dst[:], 2, Render_Options{}))
 	testing.expect(t, dst == [6]u8{100, 100, 100, 100, 100, 100})
 }
 
@@ -115,8 +115,67 @@ test_render_palette_lut :: proc (t: ^testing.T) {
 	testing.expect_value(t, len(p.red), 4)
 
 	dst: [6]u8
-	testing.expect(t, render_palette8(p, []u8{2, 0}, dst[:], 2))
+	testing.expect(t, render_palette8(p, []u8{2, 0}, dst[:], 2, 1))
 	testing.expect(t, dst == [6]u8{30, 31, 32, 10, 11, 12})
+}
+
+// PS3.3 C.7.6.3.1.6: segmented LUTs are expanded from an opcode stream. Stream for each
+// channel: discrete segment of 2 entries (0x6400, 0x6F00), then a linear segment of 2 entries
+// ending at 0x7D00 -> 0x7600, 0x7D00. The 8-bit display value is the high byte.
+@(test)
+test_render_palette_segmented :: proc (t: ^testing.T) {
+	buf := init_dicom_preamble("1.2.840.10008.1.2.1")
+	defer delete(buf)
+	desc: [6]u8 // US: 4 entries, first mapped value 0, 16 bits per entry
+	desc[0] = 4
+	desc[4] = 16
+	add_binary_elem(&buf, Tag{0x0028, 0x1101}, "US", desc[:], .Little)
+	add_binary_elem(&buf, Tag{0x0028, 0x1102}, "US", desc[:], .Little)
+	add_binary_elem(&buf, Tag{0x0028, 0x1103}, "US", desc[:], .Little)
+
+	words := [7]u16{0, 2, 0x6400, 0x6F00, 1, 2, 0x7D00}
+	stream: [14]u8
+	for w, i in words {
+		stream[i * 2 + 0] = u8(w)
+		stream[i * 2 + 1] = u8(w >> 8)
+	}
+	add_binary_elem(&buf, Tag{0x0028, 0x1221}, "OW", stream[:], .Little)
+	add_binary_elem(&buf, Tag{0x0028, 0x1222}, "OW", stream[:], .Little)
+	add_binary_elem(&buf, Tag{0x0028, 0x1223}, "OW", stream[:], .Little)
+
+	doc: Document
+	document_init(&doc)
+	defer document_destroy(&doc)
+	testing.expect_value(t, document_parse_buffer(&doc, buf[:]), Parse_Error.None)
+
+	p := palette_lut(&doc)
+	defer palette_destroy(&p)
+	testing.expect(t, p.valid)
+	testing.expect_value(t, p.entries, 4)
+	testing.expect_value(t, p.entry_bytes, 2)
+
+	dst: [12]u8
+	testing.expect(t, render_palette8(p, []u8{0, 1, 2, 3}, dst[:], 4, 1))
+	testing.expectf(t, dst[0] == 100 && dst[3] == 111 && dst[6] == 118 && dst[9] == 125,
+		"interpolated high bytes must be 100,111,118,125, got %v", dst)
+}
+
+// Bits Allocated 16 means a two-byte palette index (a 65536-entry LUT is legal).
+@(test)
+test_render_palette_16bit_index :: proc (t: ^testing.T) {
+	p := Palette{
+		red   = []u8{10, 20, 30},
+		green = []u8{11, 21, 31},
+		blue  = []u8{12, 22, 32},
+		entries = 3,
+		first = 0,
+		entry_bytes = 1,
+		valid = true,
+	}
+	dst: [6]u8
+	// Little-endian indices: 1 then 0.
+	testing.expect(t, render_palette8(p, []u8{1, 0, 0, 0}, dst[:], 2, 2))
+	testing.expect(t, dst == [6]u8{20, 21, 22, 10, 11, 12})
 }
 
 @(test)
@@ -168,6 +227,31 @@ test_render_rgb8_converts_ybr_to_rgb :: proc (t: ^testing.T) {
 	info_rgb.photometric = .RGB
 	testing.expect(t, render_rgb8(info_rgb, src3[:], dst3[:], Render_Options{}))
 	testing.expect(t, dst3 == src3)
+}
+
+// YBR_RCT / YBR_ICT name the JPEG 2000 codestream, not the decoded samples: the inverse
+// multi-component transform runs inside decoding, so those arrive as RGB. A second YBR->RGB
+// pass mapped the near-black RGB triple (0, 0, 0) to (0, 135, 0) -- every J2K colour file in
+// the clinical corpus rendered with a green cast before this was fixed.
+@(test)
+test_render_rgb8_j2k_colour_is_already_rgb :: proc (t: ^testing.T) {
+	for pi in ([]Photometric{.YBR_ICT, .YBR_RCT}) {
+		info := render_info(1, 1, 3, 8)
+		info.photometric = pi
+
+		// Black must stay black. Interpreted as YCbCr, Cb=Cr=0 is a strong blue shift and the
+		// matrix produces a bright green.
+		src := [3]u8{0, 0, 0}
+		dst: [3]u8
+		testing.expect(t, render_rgb8(info, src[:], dst[:], Render_Options{}))
+		testing.expectf(t, dst == [3]u8{0, 0, 0}, "%v black must stay black, got %v", pi, dst)
+
+		// Arbitrary RGB passes through untouched.
+		src2 := [3]u8{200, 101, 53}
+		dst2: [3]u8
+		testing.expect(t, render_rgb8(info, src2[:], dst2[:], Render_Options{}))
+		testing.expectf(t, dst2 == src2, "%v RGB must pass through, got %v != %v", pi, dst2, src2)
+	}
 }
 
 // The VOI window is a LUMA window (PS3.3 C.11.2.1.2). Applying it to Cb/Cr

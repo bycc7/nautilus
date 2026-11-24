@@ -346,9 +346,11 @@ document_parse_current :: proc(doc: ^Document) -> Parse_Error {
 		doc.error = Diagnostic{kind = perr, tag = p.diag.tag, offset = p.diag.offset, depth = p.diag.depth}
 		return perr
 	}
-	end_pos, stopped := p.c.pos, p.stopped
+	end_pos, stopped, trailing := p.c.pos, p.stopped, p.trailing
 	doc.stopped = stopped
-	if !stopped && end_pos != len(body) {
+	if trailing > 0 {
+		append(&doc.warnings, Warning{kind = .Trailing_Bytes, offset = u32(end_pos)})
+	} else if !stopped && end_pos != len(body) {
 		doc.error = Diagnostic{kind = .Invalid_Length, offset = u32(end_pos)}
 		return .Invalid_Length
 	}

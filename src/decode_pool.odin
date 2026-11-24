@@ -145,14 +145,7 @@ decode_worker_run :: proc(data: rawptr) {
 			owned.key.file = strings.clone(frame.key.file, p.heap)
 			owned.raw = make([]u8, len(frame.raw), p.heap)
 			copy(owned.raw, frame.raw)
-			if frame.palette.valid {
-				owned.palette.red = make([]u8, len(frame.palette.red), p.heap)
-				copy(owned.palette.red, frame.palette.red)
-				owned.palette.green = make([]u8, len(frame.palette.green), p.heap)
-				copy(owned.palette.green, frame.palette.green)
-				owned.palette.blue = make([]u8, len(frame.palette.blue), p.heap)
-				copy(owned.palette.blue, frame.palette.blue)
-			}
+			if frame.palette.valid do owned.palette = heap_palette(frame.palette, p.heap)
 			frame = owned
 		}
 		res := Load_Result{gen = job.req.generation, vp = job.req.viewport, frame = frame, err = err}

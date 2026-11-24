@@ -92,8 +92,10 @@ frame_cache_destroy :: proc(c: ^Frame_Cache) {
 	c.bytes_used = 0
 }
 
-@(private)
-frame_cache_free_entry :: proc(e: ^Cached_Frame) {
+// frame_release_buffers frees every buffer a Cached_Frame owns and zeroes the node, leaving
+// the node itself allocated. Eviction, replacement and a frame the cache never took all go
+// through here, so a buffer added to the struct has exactly one place to be freed.
+frame_release_buffers :: proc(e: ^Cached_Frame) {
 	if e.key.file != "" do delete(e.key.file)
 	delete(e.raw)
 	if e.source != nil do delete(e.source)
@@ -103,6 +105,27 @@ frame_cache_free_entry :: proc(e: ^Cached_Frame) {
 		delete(e.palette.green)
 		delete(e.palette.blue)
 	}
+	e^ = {}
+}
+
+// heap_palette deep-copies a palette's three channel tables. A frame owns its copies: a
+// direct table points into the document's mmap, which is unmapped before the frame is
+// ever drawn, and a segmented table belongs to the caller that expanded it.
+heap_palette :: proc(pal: d.Palette, allocator := context.allocator) -> d.Palette {
+	out := pal
+	out.owned = false
+	out.red = make([]u8, len(pal.red), allocator)
+	out.green = make([]u8, len(pal.green), allocator)
+	out.blue = make([]u8, len(pal.blue), allocator)
+	copy(out.red, pal.red)
+	copy(out.green, pal.green)
+	copy(out.blue, pal.blue)
+	return out
+}
+
+@(private)
+frame_cache_free_entry :: proc(e: ^Cached_Frame) {
+	frame_release_buffers(e)
 	free(e)
 }
 
@@ -185,18 +208,12 @@ frame_cache_put :: proc(c: ^Frame_Cache, entry: ^Cached_Frame) -> (stored: ^Cach
 		// same allocation so the pane's pointer stays valid, instead of
 		// freeing memory the painter is about to read.
 		if c.pins[old.key] > 0 {
-			delete(old.key.file)
-			delete(old.raw)
-			if old.palette_rgb != nil do delete(old.palette_rgb)
+			frame_release_buffers(old)
 			old^ = own^
-			old.prev = nil
-			old.next = nil
 			free(own)
 			own = old
 		} else {
-			delete(old.key.file)
-			delete(old.raw)
-			if old.palette_rgb != nil do delete(old.palette_rgb)
+			frame_release_buffers(old)
 			free(old)
 		}
 	}

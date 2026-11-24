@@ -264,3 +264,54 @@ test_pixel_attributes_missing :: proc (t: ^testing.T) {
 	_, ierr := pixel_info(&doc)
 	testing.expect_value(t, ierr, Pixel_Error.Missing_Image_Attributes)
 }
+
+@(test)
+test_native_fragmented_pixel_data :: proc(t: ^testing.T) {
+	// A non-encapsulated transfer syntax may still store PixelData with undefined length and
+	// items (real corpus files do). The fragments are then the pixels, and only the requested
+	// frame is copied -- a 432-frame study is 226 MB while `dst` holds one frame.
+	buf := init_dicom_preamble("1.2.840.10008.1.2.1")
+	defer delete(buf)
+	px_add_us(&buf, Tag{0x0028, 0x0010}, 2, .Little) // Rows
+	px_add_us(&buf, Tag{0x0028, 0x0011}, 2, .Little) // Columns
+	px_add_us(&buf, Tag{0x0028, 0x0100}, 16, .Little) // BitsAllocated
+	px_add_us(&buf, Tag{0x0028, 0x0008}, 2, .Little) // NumberOfFrames
+
+	put_tag(&buf, TAG_PIXEL_DATA, .Little)
+	append(&buf, 'O', 'B', 0, 0)
+	put_u32(&buf, UNDEFINED_LENGTH, .Little)
+	// Empty Basic Offset Table, then one item per frame.
+	put_tag(&buf, TAG_ITEM, .Little)
+	put_u32(&buf, 0, .Little)
+	frame := [8]u8{1, 0, 2, 0, 3, 0, 4, 0} // 2x2 uint16 samples
+	for f in 0 ..< 2 {
+		put_tag(&buf, TAG_ITEM, .Little)
+		put_u32(&buf, 8, .Little)
+		for b, i in frame do append(&buf, b + u8(f * 16))
+	}
+	put_tag(&buf, TAG_SEQ_DELIMITATION, .Little)
+	put_u32(&buf, 0, .Little)
+
+	doc: Document
+	document_init(&doc)
+	defer document_destroy(&doc)
+	testing.expect_value(t, document_parse_buffer(&doc, buf[:]), Parse_Error.None)
+
+	info, ierr := pixel_info(&doc)
+	testing.expect_value(t, ierr, Pixel_Error.None)
+	testing.expect(t, info.native, "an uncompressed TS is native even with item layout")
+	testing.expect_value(t, info.frames, 2)
+	testing.expect_value(t, info.frame_bytes, 8)
+
+	dst := make([]u8, info.frame_bytes)
+	defer delete(dst)
+	for f in 0 ..< 2 {
+		n, derr := pixel_decode_frame(&doc, f, dst)
+		testing.expect_value(t, derr, Pixel_Error.None)
+		testing.expect_value(t, n, info.frame_bytes)
+		for k in 0 ..< 8 {
+			want := frame[k] + u8(f * 16)
+			testing.expectf(t, dst[k] == want, "frame %d byte %d: got %d want %d", f, k, dst[k], want)
+		}
+	}
+}

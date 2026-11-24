@@ -15,6 +15,7 @@ Warning_Kind :: enum u8 {
 	Missing_Preamble,
 	Missing_Transfer_Syntax,
 	Transfer_Syntax_VR_Mismatch,
+	Trailing_Bytes,
 }
 
 Warning :: struct {
@@ -52,6 +53,9 @@ decode_transfer_syntax :: proc "contextless" (uid: string) -> Transfer_Syntax {
 		return {uid, false, .Little, false, true}
 	}
 }
+
+// The longest element header: tag (4), VR (2), reserved (2) and a 32-bit length (4).
+ELEMENT_HEADER_MAX_BYTES :: 12
 
 read_element_header :: proc "contextless" (
 	c:           ^Cursor,

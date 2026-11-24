@@ -334,3 +334,112 @@ orient_identity_returns_exactly_the_image :: proc(t: ^testing.T) {
 	testing.expectf(t, len(tex2) == ow2 * oh2 * 4,
 		"a rotated buffer must be exactly w*h*4, got %d for %dx%d", len(tex2), ow2, oh2)
 }
+
+// 1-bit samples are packed LSB-first (PS3.5 8.1.1): pixel i is bit (i & 7) of byte (i >> 3).
+// Reading them MSB-first mirrors every run of eight pixels, which no flat area reveals.
+@(test)
+unpack_bits_1_reads_lsb_first :: proc(t: ^testing.T) {
+	dst: [17]u8
+	n := unpack_bits_1(dst[:], []u8{0x01, 0x80, 0xFF})
+	testing.expect_value(t, n, 17)
+	testing.expect_value(t, dst[0], 1) // bit 0 of 0x01
+	testing.expect_value(t, dst[7], 0)
+	testing.expect_value(t, dst[8], 0) // bit 0 of 0x80
+	testing.expect_value(t, dst[15], 1) // bit 7 of 0x80
+	testing.expect_value(t, dst[16], 1) // bit 0 of 0xFF
+
+	// A frame stops at its own pixel count: 510x510 ends four bits into its last byte.
+	short: [12]u8
+	n2 := unpack_bits_1(short[:], []u8{0xF0, 0xFF})
+	testing.expect_value(t, n2, 12)
+	testing.expect_value(t, short[3], 0)
+	testing.expect_value(t, short[4], 1)
+	testing.expect_value(t, short[11], 1)
+}
+
+@(private)
+render_frame_0 :: proc(t: ^testing.T, path: string) -> (rgba: []u8, info: d.Pixel_Info, ok: bool) {
+	frame, err := load_frame_cpu(path)
+	if frame == nil {
+		testing.expectf(t, false, "load failed: %s", err)
+		return nil, {}, false
+	}
+	defer free_uncached_frame(frame)
+	rgba = make([]u8, frame.info.rows * frame.info.cols * 4, context.allocator)
+	if !frame_to_rgba(frame, frame.window, rgba) {
+		testing.expectf(t, false, "render refused")
+		delete(rgba)
+		return nil, {}, false
+	}
+	return rgba, frame.info, true
+}
+
+@(private)
+palette_expect :: proc(t: ^testing.T, rgba: []u8, first: [3]u8, sums: [3]u64) {
+	for c in 0 ..< 3 {
+		testing.expectf(t, rgba[c] == first[c],
+			"channel %d of the first pixel: got %d, want %d", c, rgba[c], first[c])
+	}
+	total: [3]u64
+	for i in 0 ..< len(rgba) / 4 {
+		for c in 0 ..< 3 do total[c] += u64(rgba[i * 4 + c])
+	}
+	for c in 0 ..< 3 {
+		testing.expectf(t, total[c] == sums[c],
+			"sum of channel %d over the frame: got %d, want %d", c, total[c], sums[c])
+	}
+}
+
+// Reference values are pydicom's `pixel_array` for the same file: 36,233 set bits, whose
+// column indices sum to 7,187,611 and whose row indices sum to 8,657,351. A mirrored unpack
+// keeps the count and moves the bits, so the sums are what catch it.
+@(test)
+one_bit_frame_matches_pydicom :: proc(t: ^testing.T) {
+	path := "D:/Odin/corpus_ext/liver_1frame.dcm"
+	if !os.exists(path) do return // sample corpus is not part of the repo
+
+	rgba, info, ok := render_frame_0(t, path)
+	if !ok do return
+	defer delete(rgba)
+
+	count: int
+	sum_cols, sum_rows: u64
+	for i in 0 ..< info.rows * info.cols {
+		if rgba[i * 4] == 255 {
+			count += 1
+			sum_cols += u64(i % info.cols)
+			sum_rows += u64(i / info.cols)
+		}
+	}
+	testing.expect_value(t, count, 36233)
+	testing.expect_value(t, sum_cols, u64(7187611))
+	testing.expect_value(t, sum_rows, u64(8657351))
+}
+
+// Reference values are pydicom's `apply_color_lut` for the same file, high byte of each
+// 16-bit entry: the first pixel is (37, 62, 94) and the channel sums are 4,695,020 /
+// 5,866,509 / 7,356,886. An 8-bit index into a 256-entry direct table.
+@(test)
+eight_bit_palette_matches_pydicom :: proc(t: ^testing.T) {
+	path := "D:/Odin/corpus_ext/OBXXXX1A.dcm"
+	if !os.exists(path) do return // sample corpus is not part of the repo
+
+	rgba, _, ok := render_frame_0(t, path)
+	if !ok do return
+	defer delete(rgba)
+	palette_expect(t, rgba, {37, 62, 94}, {4695020, 5866509, 7356886})
+}
+
+// Same reference. This one is a 16-bit index into a segmented palette whose descriptor reads
+// [0, 0, 16]; the high-byte shortcut that stood in for the index width matched 16.5% of
+// the pixels. First pixel (40, 45, 65), channel sums 8,740,802 / 9,080,272 / 9,581,902.
+@(test)
+sixteen_bit_segmented_palette_matches_pydicom :: proc(t: ^testing.T) {
+	path := "D:/Odin/corpus_ext/gdcm-US-ALOKA-16.dcm"
+	if !os.exists(path) do return // sample corpus is not part of the repo
+
+	rgba, _, ok := render_frame_0(t, path)
+	if !ok do return
+	defer delete(rgba)
+	palette_expect(t, rgba, {40, 45, 65}, {8740802, 9080272, 9581902})
+}

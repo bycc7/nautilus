@@ -97,7 +97,7 @@ test_undefined_sequence_and_item_depth :: proc(t: ^testing.T) {
 	c := Cursor{buf = buf[:]}
 	meta, merr := parse_meta(&c, stats_handler(&stats))
 	testing.expect_value(t, merr, Parse_Error.None)
-	end_pos, _, berr := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
+	end_pos, _, _, berr := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
 	testing.expect_value(t, berr, Parse_Error.None)
 	testing.expect_value(t, end_pos, len(buf))
 	testing.expect_value(t, stats.items, 5)
@@ -128,7 +128,7 @@ test_encapsulated_pixel_data_fragments :: proc(t: ^testing.T) {
 	stats: Test_Stats
 	c := Cursor{buf = buf[:]}
 	meta, _ := parse_meta(&c, stats_handler(&stats))
-	end_pos, _, err := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
+	end_pos, _, _, err := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
 	testing.expect_value(t, err, Parse_Error.None)
 	testing.expect_value(t, end_pos, len(buf))
 	testing.expect_value(t, stats.fragments, 2)
@@ -157,7 +157,7 @@ test_un_undefined_length_switches_to_implicit_le :: proc(t: ^testing.T) {
 	stats: Test_Stats
 	c := Cursor{buf = buf[:]}
 	meta, _ := parse_meta(&c, stats_handler(&stats))
-	end_pos, _, err := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
+	end_pos, _, _, err := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
 	testing.expect_value(t, err, Parse_Error.None)
 	testing.expect_value(t, end_pos, len(buf))
 	testing.expect_value(t, stats.last_tag, Tag{0x0010, 0x0020})
@@ -185,7 +185,7 @@ test_big_endian_and_every_truncation_prefix :: proc(t: ^testing.T) {
 	meta, merr := parse_meta(&c, stats_handler(&stats))
 	testing.expect_value(t, merr, Parse_Error.None)
 	testing.expect_value(t, meta.ts.order, Byte_Order.Big)
-	end_pos, _, berr := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
+	end_pos, _, _, berr := parse_body(buf[:], meta.data_offset, meta.ts, stats_handler(&stats))
 	testing.expect_value(t, berr, Parse_Error.None)
 	testing.expect_value(t, end_pos, len(buf))
 
@@ -196,6 +196,69 @@ test_big_endian_and_every_truncation_prefix :: proc(t: ^testing.T) {
 		tmeta, tmerr := parse_meta(&tc, {})
 		if tmerr != .None do continue
 		if rerr := resolve_dataset_encoding(slice, tmeta.data_offset, &tmeta); rerr != .None do continue
-		_, _, _ = parse_body(slice, tmeta.data_offset, tmeta.ts, {})
+		_, _, _, _ = parse_body(slice, tmeta.data_offset, tmeta.ts, {})
 	}
+}
+
+// 5. At the physical end of the file a header that cannot be completed is the file's stray
+// tail. The same short read inside an item, a whole header with an unknown VR, and a value
+// cut short are still errors: those bytes belong to an element.
+@(test)
+test_trailing_bytes_boundaries :: proc(t: ^testing.T) {
+	explicit := decode_transfer_syntax("1.2.840.10008.1.2.1")
+
+	elem := make([dynamic]u8, 0, 64)
+	defer delete(elem)
+	put_tag(&elem, Tag{0x0010, 0x0010}, .Little)
+	append(&elem, 'P', 'N')
+	put_u16(&elem, 4, .Little)
+	append(&elem, "DOE^")
+
+	// Every tail shorter than a whole header, stopping in the tag, the VR or the length.
+	// 0xF8 is not a VR, so the six- and seven-byte cases fail as Invalid_VR, the rest as EOF.
+	for stray in 1 ..< ELEMENT_HEADER_MAX_BYTES {
+		buf := make([dynamic]u8, 0, len(elem) + stray)
+		defer delete(buf)
+		append(&buf, ..elem[:])
+		for _ in 0 ..< stray do append(&buf, 0xF8)
+		end_pos, stopped, trailing, err := parse_body(buf[:], 0, explicit, {})
+		testing.expectf(t, err == .None, "%d stray bytes must not fail the parse: %v", stray, err)
+		testing.expectf(t, trailing == stray && end_pos == len(elem) && !stopped,
+			"%d stray bytes: trailing=%d end_pos=%d stopped=%v", stray, trailing, end_pos, stopped)
+	}
+
+	// A whole header with an unknown VR is a corrupt element, not junk.
+	bad := make([dynamic]u8, 0, 64)
+	defer delete(bad)
+	append(&bad, ..elem[:])
+	put_tag(&bad, Tag{0x0010, 0x0010}, .Little)
+	append(&bad, 'Z', 'Z', 0, 0)
+	put_u32(&bad, 0, .Little)
+	_, _, b_trailing, berr := parse_body(bad[:], 0, explicit, {})
+	testing.expect_value(t, berr, Parse_Error.Invalid_VR)
+	testing.expect_value(t, b_trailing, 0)
+
+	// A value cut short by the end of the file loses data.
+	short := make([dynamic]u8, 0, 64)
+	defer delete(short)
+	put_tag(&short, Tag{0x0010, 0x0010}, .Little)
+	append(&short, 'P', 'N')
+	put_u16(&short, 8, .Little)
+	append(&short, "DOE^")
+	_, _, s_trailing, serr := parse_body(short[:], 0, explicit, {})
+	testing.expect_value(t, serr, Parse_Error.Unexpected_EOF)
+	testing.expect_value(t, s_trailing, 0)
+
+	// Inside an item the enclosing length promises more data.
+	inner := make([dynamic]u8, 0, 64)
+	defer delete(inner)
+	put_tag(&inner, Tag{0x0008, 0x1115}, .Little)
+	append(&inner, 'S', 'Q', 0, 0)
+	put_u32(&inner, UNDEFINED_LENGTH, .Little)
+	put_tag(&inner, TAG_ITEM, .Little)
+	put_u32(&inner, UNDEFINED_LENGTH, .Little)
+	append(&inner, 0x10, 0x00, 0x10, 0x00, 'P', 'N') // the item's first element, cut after its VR
+	_, _, i_trailing, ierr := parse_body(inner[:], 0, explicit, {})
+	testing.expect_value(t, ierr, Parse_Error.Unexpected_EOF)
+	testing.expect_value(t, i_trailing, 0)
 }

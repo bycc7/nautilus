@@ -42,12 +42,12 @@ PI_ALL :: u32(0x49200000) // pi_this(0..3) = bits 21,24,27,30
 SN_MASK :: u32(0x1EF)
 
 @(private)
-t1_ctxno_zc :: proc "contextless" (orient: int, f: u32) -> int {
+t1_ctxno_zc :: #force_inline proc "contextless" (orient: int, f: u32) -> int {
 	return int(LUT_ZC[orient * 512 + int(f & SN_MASK)])
 }
 
 @(private)
-t1_ctxno_mag :: proc "contextless" (f: u32) -> u32 {
+t1_ctxno_mag :: #force_inline proc "contextless" (f: u32) -> u32 {
 	// f is the shifted window of sample ci.
 	tmp: u32 = CTX_MAG
 	if (f & SN_MASK) != 0 do tmp = CTX_MAG + 1
@@ -57,7 +57,7 @@ t1_ctxno_mag :: proc "contextless" (f: u32) -> u32 {
 
 // Sign-coding LUT index; ports opj_t1_getctxtno_sc_or_spb_index verbatim.
 @(private)
-t1_lu_sc :: proc "contextless" (fx, pfx, nfx: u32, ci: int) -> u32 {
+t1_lu_sc :: #force_inline proc "contextless" (fx, pfx, nfx: u32, ci: int) -> u32 {
 	lu := (fx >> u32(ci * 3)) & u32(SN_MASK & (1<<1 | 1<<3 | 1<<5 | 1<<7))
 	lu |= (pfx >> u32(19 + ci * 3)) & 1                       // SGN_W
 	lu |= (nfx >> u32(19 - 2 + ci * 3)) & (1 << 2)            // SGN_E
@@ -73,7 +73,7 @@ t1_lu_sc :: proc "contextless" (fx, pfx, nfx: u32, ci: int) -> u32 {
 // Marks sample ci significant with sign s. fp is the column index in the flags array;
 // neighbour columns are updated in place, the sample's own word through `local`.
 @(private)
-t1_update_sig :: proc "contextless" (f: []u32, fp: int, ci: int, s: u32, stride: int, vsc: bool, local: ^u32) {
+t1_update_sig :: #force_inline proc "contextless" (f: []u32, fp: int, ci: int, s: u32, stride: int, vsc: bool, local: ^u32) {
 	f[fp - 1] |= 1 << u32(5 + ci * 3) // E neighbour of previous column
 	local^ |= (s << u32(19 + ci * 3)) | (1 << u32(4 + ci * 3))
 	f[fp + 1] |= 1 << u32(3 + ci * 3) // W neighbour of next column
@@ -287,7 +287,7 @@ t1_dec_clnpass :: proc(t1: ^T1, bpno: int, cblksty: u32) {
 	vsc := (cblksty & 0x08) != 0
 	orient := t1.orient
 
-	cln_step :: proc "contextless" (
+	cln_step :: #force_inline proc "contextless" (
 		check: bool, partial: bool,
 		flags: []u32, fp: int, ci: int, dp: int, w: int, stride: int,
 		mq: ^MQ, orient: int, data: []i32, oneplushalf: i32, vsc: bool,
@@ -430,7 +430,7 @@ CTX_AGG :: 17
 CTX_UNI :: 18
 
 @(private)
-mq_bytein :: proc "contextless" (m: ^MQ) {
+mq_bytein :: #force_inline proc "contextless" (m: ^MQ) {
 	if m.bp + 1 >= len(m.buf) {
 		m.c += 0xFF00
 		m.ct = 8
@@ -453,7 +453,7 @@ mq_bytein :: proc "contextless" (m: ^MQ) {
 }
 
 @(private)
-mq_renorm :: proc "contextless" (m: ^MQ) {
+mq_renorm :: #force_inline proc "contextless" (m: ^MQ) {
 	for m.a < 0x8000 {
 		if m.ct == 0 {
 			mq_bytein(m)
@@ -465,7 +465,7 @@ mq_renorm :: proc "contextless" (m: ^MQ) {
 }
 
 @(private)
-mq_decode :: proc "contextless" (m: ^MQ) -> u32 {
+mq_decode :: #force_inline proc "contextless" (m: ^MQ) -> u32 {
 	st := MQC_STATES[m.ctx[m.curctx]]
 	qe := u32(st.qeval)
 	mps := u32(st.mps)

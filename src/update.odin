@@ -213,10 +213,7 @@ worker_run :: proc(job: Worker_Job) -> Msg {
 
 @(private)
 free_uncached_frame :: proc(f: ^Cached_Frame) {
-	if f.key.file != "" do delete(f.key.file)
-	delete(f.raw)
-	if f.source != nil do delete(f.source)
-	if f.palette_rgb != nil do delete(f.palette_rgb)
+	frame_release_buffers(f)
 	free(f)
 }
 

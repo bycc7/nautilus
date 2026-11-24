@@ -150,6 +150,17 @@ apply_lut :: proc(lut: ^Lut64K, info: d.Pixel_Info, src: []u8, dst: []u8) -> boo
 	}
 }
 
+// unpack_bits_1 expands bit-packed 1-bit samples to one byte per pixel. PS3.5 8.1.1 packs
+// them LSB-first — pixel i is bit (i & 7) of byte (i >> 3) — which is how pydicom and
+// dicom.render_gray8 both read them. Returns the number of pixels written.
+unpack_bits_1 :: proc "contextless" (dst: []u8, src: []u8) -> int {
+	n := min(len(dst), len(src) * 8)
+	for i in 0 ..< n {
+		dst[i] = (src[i >> 3] >> u8(i & 7)) & 1
+	}
+	return n
+}
+
 // orient_rgba produces the displayed (rotated + flipped) version of a
 // mapped RGBA8 frame for texture upload, matching canvas_point_to_image
 // exactly: displayed pixel (dx, dy) shows the source pixel the pointer

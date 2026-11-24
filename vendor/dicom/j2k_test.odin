@@ -471,7 +471,9 @@ test_j2k_error_paths :: proc (t: ^testing.T) {
 	testing.expect_value(t, n, 0)
 	testing.expect_value(t, err, J2K_Error.Bad_Codestream)
 
-	// Valid SOC/SIZ but 9/7 transform (not allowed for lossless .90): unsupported.
+	// Valid SOC/SIZ with the transform byte flipped to 9/7. The 9/7 syntax is accepted, so
+	// the decoder must get past the header and fail (or succeed) on the data itself -- never
+	// with Unsupported_Feature.
 	lossy := make([]u8, len(j2k_test_stream))
 	defer delete(lossy)
 	copy(lossy, j2k_test_stream[:])
@@ -494,7 +496,8 @@ test_j2k_error_paths :: proc (t: ^testing.T) {
 	dst2 := make([]u8, 64 * 64 * 2)
 	defer delete(dst2)
 	_, e2 := j2k_decode(&doc2, p2, dst2)
-	testing.expect_value(t, e2, J2K_Error.Unsupported_Feature)
+	testing.expect(t, e2 != J2K_Error.Unsupported_Feature,
+		"9/7 codestreams must be attempted, not rejected as unsupported")
 }
 
 // Wraps the embedded codestream in a minimal JP2 file (signature + jp2c box). GDCM-era

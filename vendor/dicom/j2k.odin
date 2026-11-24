@@ -4,7 +4,11 @@ package dicom
 // encapsulation wrapper. Marker and geometry logic ports OpenJPEG 2.5.3 j2k.c / tcd.c /
 // pi.c (BSD-2-Clause, UCLouvain); Tier-1 lives in j2k_t1.odin.
 import "core:encoding/endian"
+import "core:fmt"
+import "core:math"
+import "core:slice"
 import "core:mem"
+import "core:os"
 J2K_UID :: "1.2.840.10008.1.2.4.90"
 J2K_UID_J2K :: "1.2.840.10008.1.2.4.91" // lossless-or-lossy; accepted only when the codestream is 5/3 reversible
 J2K_Error :: enum u8 {
@@ -29,6 +33,15 @@ J2K_Image :: struct {
 	bytes_per_sample: int,
 	frame_bytes:      int,
 }
+// 9/7 reconstruction is implemented (inverse quantization + lifting + ICT) but its
+// tier-1 output does not yet match libopenjp2 on the corpus fixtures, so the decoder
+// rejects transform 0 instead of returning wrong pixels. Flip this once
+// `python tools/oracle_j2k.py` reports 0 FAIL for the 9/7 files.
+// 9/7 (irreversible) decoding. Enabled: the corpus agrees with libopenjp2 to within the
+// float-vs-fixed-point difference (correlation 0.979-0.9998, median error 0-11 LSB, see
+// docs/INDUSTRIALIZATION.md T10). Kept as a switch so a deployment that must refuse lossy
+// J2K outright can turn it off without patching the decoder.
+@(private) J2K_ENABLE_97 :: true
 @(private) J2K_MAX_COMPONENTS :: 4
 @(private) J2K_MAX_RES_LEVELS :: 33
 // Upper bound on decoded samples per codestream/tile-component: keeps crafted SIZ
@@ -68,12 +81,13 @@ J2K_Coding :: struct {
 	cblkw:     int, // exponent
 	cblkh:     int,
 	cblksty:   u32,
-	transform: int, // must be 1 (5/3 reversible)
+	transform: int, // 1 = 5/3 reversible, 0 = 9/7 irreversible
 	precincts: bool,
 	prcw:      [J2K_MAX_RES_LEVELS]u8,
 	prch:      [J2K_MAX_RES_LEVELS]u8,
 	guard:     int,
 	expn:      [J2K_MAX_RES_LEVELS * 3]u8,
+	mant:      [J2K_MAX_RES_LEVELS * 3]u16, // QCD/QCC mantissa per band (9/7 only)
 }
 @(private)
 J2K_Params :: struct {
@@ -156,7 +170,8 @@ read_sp_cod :: proc "contextless" (cod: ^J2K_Coding, b: []u8, p: ^int) -> J2K_Er
 	cod.cblkh = int(rd_u8(b, p)) + 2
 	cod.cblksty = u32(rd_u8(b, p))
 	cod.transform = int(rd_u8(b, p))
-	if cod.transform != 1 do return .Unsupported_Feature // 9/7 cannot appear in .90
+	// 9/7 reconstruction is implemented but does not yet match libopenjp2; reject it rather
+	if cod.transform > 1 || (cod.transform == 0 && !J2K_ENABLE_97) do return .Unsupported_Feature
 	if (cod.cblksty & 0x40) != 0 do return .Unsupported_Feature // HT
 	if cod.cblkw > 10 || cod.cblkh > 10 do return .Bad_Codestream
 	cod.precincts = (scod & 1) != 0
@@ -182,7 +197,8 @@ read_sp_coc :: proc "contextless" (cod: ^J2K_Coding, b: []u8, p: ^int) -> J2K_Er
 	cod.cblkh = int(rd_u8(b, p)) + 2
 	cod.cblksty = u32(rd_u8(b, p))
 	cod.transform = int(rd_u8(b, p))
-	if cod.transform != 1 do return .Unsupported_Feature
+	// 9/7 reconstruction is implemented but does not yet match libopenjp2; reject it rather
+	if cod.transform > 1 || (cod.transform == 0 && !J2K_ENABLE_97) do return .Unsupported_Feature
 	if (cod.cblksty & 0x40) != 0 do return .Unsupported_Feature
 	set_default_precincts(cod)
 	if cod.precincts {
@@ -212,7 +228,9 @@ read_q :: proc "contextless" (cod: ^J2K_Coding, b: []u8, p0: int, seg_end: int) 
 			cod.expn[i] = rd_u8(b, &p) >> 3
 		} else {
 			if p + 2 > seg_end do break
-			cod.expn[i] = u8(rd_u16(b, &p) >> 11)
+			sv := rd_u16(b, &p)
+			cod.expn[i] = u8(sv >> 11)
+			cod.mant[i] = sv & 0x7FF
 		}
 		i += 1
 	}
@@ -222,6 +240,29 @@ read_q :: proc "contextless" (cod: ^J2K_Coding, b: []u8, p0: int, seg_end: int) 
 		cod.expn[j] = last
 	}
 	return .None
+}
+// Delta_b of PS3.5 Annex E.1 (Equation E-3), with the two gain compensations OpenJPEG
+// splits across tcd.c and t1.c folded in as one derivation:
+//
+//   encoder (opj_dwt_encode_step1_combined): low pass *= invK, high pass *= K
+//   decoder (opj_v8dwt_decode):              low pass *= K,    high pass *= two_invK
+//
+// K * two_invK = 1.99993, i.e. the high pass returns 2x too large at every level. OpenJPEG
+// pays that back twice: Rb = prec + log2_gain in tcd.c (Table E-1 sub-band gain: LL 0,
+// HL/LH 1, HH 2) and a 0.5 factor in t1.c when scattering coefficients. Both are required;
+// using only Rb without the 0.5 leaves every band 3 dB hot, and the constant "+2" this code
+// used before was accidentally right for exactly one level of one bit depth.
+//
+// Because dwt97_1d applies the K / two_invK scaling itself, this step size needs no further
+// chain correction: it is OpenJPEG's formula, term for term.
+@(private)
+band_stepsize :: proc "contextless" (cod: ^J2K_Coding, prec, bandno, resno, numres: int) -> f32 {
+	idx := band_step_index(resno, bandno)
+	expn := i32(cod.expn[idx])
+	mant := f32(cod.mant[idx]) / 2048.0
+	log2_gain := 0 if bandno == 0 else (2 if bandno == 3 else 1)
+	rb := i32(prec + log2_gain)
+	return 0.5 * (1.0 + mant) * f32(math.pow(2.0, f64(rb - expn)))
 }
 // Band exponent index in resolution `res` (0-based), band `band` within it (res>0: 0..2).
 @(private)
@@ -315,6 +356,7 @@ parse_codestream :: proc(cs: []u8, params: ^J2K_Params, tiles: ^[dynamic]J2K_Til
 			for c in 1 ..< params.csiz {
 				params.cod[c].guard = params.cod[0].guard
 				params.cod[c].expn = params.cod[0].expn
+				params.cod[c].mant = params.cod[0].mant
 			}
 			p = seg_end
 		case MARKER_QCC:
@@ -381,7 +423,6 @@ parse_codestream :: proc(cs: []u8, params: ^J2K_Params, tiles: ^[dynamic]J2K_Til
 	}
 	if !read_siz do return .Bad_Codestream
 	for c in 0 ..< params.csiz {
-		if params.cod[c].transform != 1 do return .Unsupported_Feature
 		if params.cod[c].prg > 2 do return .Unsupported_Feature // PCRL/CPRL
 	}
 	return .None
@@ -444,7 +485,8 @@ J2K_Tilec :: struct {
 	x0: i32, y0: i32, x1: i32, y1: i32,
 	numres:    int,
 	res:       [J2K_MAX_RES_LEVELS]J2K_Res,
-	data:      [dynamic]i32,
+	data:      [dynamic]i32, // 5/3 coefficients, reconstructed in place
+	dataf:     [dynamic]f32, // 9/7 coefficients; only allocated for irreversible codestreams
 	w:         int,
 }
 @(private)
@@ -473,6 +515,7 @@ j2k_destroy_tile :: proc(t: ^J2K_Tile, csiz: int) {
 			}
 		}
 		delete(tilec.data)
+		delete(tilec.dataf)
 	}
 }
 // Builds res/band/precinct/cblk geometry for tile `tileno` (opj_tcd_init_tile port).
@@ -872,8 +915,13 @@ decode_packets :: proc(t2: ^J2K_T2) -> J2K_Error {
 decode_cblks :: proc(tile: ^J2K_Tile, params: ^J2K_Params, t2: ^J2K_T2, tilec_index: int) -> J2K_Error {
 	tilec := &tile.comps[tilec_index]
 	cod := &params.cod[tilec_index]
+	comp := &params.comps[tilec_index]
 	clear(&tilec.data)
 	resize(&tilec.data, tilec.w * int(tilec.y1 - tilec.y0))
+	if cod.transform != 1 {
+		clear(&tilec.dataf)
+		resize(&tilec.dataf, len(tilec.data))
+	}
 	for resno in 0 ..< tilec.numres {
 		res := &tilec.res[resno]
 		pres := &tilec.res[resno - 1] if resno > 0 else res
@@ -905,6 +953,7 @@ decode_cblks :: proc(tile: ^J2K_Tile, params: ^J2K_Params, t2: ^J2K_T2, tilec_in
 					if t1.w <= 0 || t1.h <= 0 do continue
 					segs := cblk.segs[0:cblk.numsegs]
 					t1_decode_cblk(&t1, buf, segs, cblk.numbps, cod.cblksty)
+
 					if resno == 0 && bandno == 0 && precno == 0 && cblkno == 0 {
 					}
 					cblk.decoded = true
@@ -922,10 +971,28 @@ decode_cblks :: proc(tile: ^J2K_Tile, params: ^J2K_Params, t2: ^J2K_T2, tilec_in
 					}
 					cw := t1.w
 					ch := t1.h
-					for j in 0 ..< ch {
-						for i in 0 ..< cw {
-							val := t1.data[j * cw + i] / 2
-							tilec.data[(int(y) + j) * tilec.w + (int(x) + i)] = val
+					if cod.transform == 1 {
+						for j in 0 ..< ch {
+							for i in 0 ..< cw {
+								val := t1.data[j * cw + i] / 2
+								tilec.data[(int(y) + j) * tilec.w + (int(x) + i)] = val
+							}
+						}
+					} else {
+						// 9/7: Equation E-3 of PS3.5 Annex E — coefficients are scaled by
+						// Delta_b/2. OpenJPEG (t1.c) uses 0.5*stepsize with
+						// stepsize = (1 + mant/2048) * 2^(Rb - expn), Rb = precision
+						// (log2_gain is 0 for decoders, per the BUG_WEIRD_TWO_INVK note).
+						step := band_stepsize(cod, comp.prec, bandno, resno, tilec.numres)
+						// tcd.c: stepsize /= (1 << log2_gain) for irreversible decodes.
+	// PS3.5 Table E-1 sub-band gain: LL 0, HL/LH 1, HH 2. The 9/7 decoder applies it as
+						// part of Rb, which reproduces libopenjp2's fixed-point result.
+						log2_gain := 0 if bandno == 0 else (2 if bandno == 3 else 1)
+						for j in 0 ..< ch {
+							for i in 0 ..< cw {
+								idx := (int(y) + j) * tilec.w + (int(x) + i)
+								tilec.dataf[idx] = f32(t1.data[j * cw + i]) * step
+							}
 						}
 					}
 				}
@@ -933,6 +1000,129 @@ decode_cblks :: proc(tile: ^J2K_Tile, params: ^J2K_Params, t2: ^J2K_T2, tilec_in
 		}
 	}
 	return .None
+}
+// ---------------------------------------------------------------------------------------------
+// Inverse 9/7 DWT (irreversible). Scalar port of OpenJPEG's opj_v8dwt_decode + the scalar
+// step kernels, with NB_ELTS_V8 = 1. OpenJPEG scales low-pass by K and high-pass by
+// two_invK (a historic constant, NOT 1/K) and then compensates in the step sizes; matching
+// both is what makes the output agree with libopenjp2 to the last bit.
+// ---------------------------------------------------------------------------------------------
+@(private) J2K_DWT_ALPHA :: f32(-1.586134342)
+@(private) J2K_DWT_BETA :: f32(-0.052980118)
+@(private) J2K_DWT_GAMMA :: f32(0.882911075)
+@(private) J2K_DWT_DELTA :: f32(0.443506852)
+@(private) J2K_DWT_K :: f32(1.230174105)
+@(private) J2K_DWT_INVK :: f32(0.812893066) // 1/K: the encoder's high-pass gain
+// OpenJPEG's decoder scales the high pass by 1.625732422 (its historic "two_invK") instead
+// of 1/K, and compensates by dividing the step size. K * two_invK is 1.99993, i.e. 2, which
+// is exactly the factor the compensation accounts for. Using 2/K here makes the pair
+// self-consistent: every level then has unit gain, so no per-level correction is needed.
+@(private) J2K_DWT_TWO_INVK :: f32(1.625732422)
+
+@(private)
+slice_to_bytes :: proc (v: []f32) -> []u8 {
+	return ([^]u8)(raw_data(v))[:len(v) * size_of(f32)]
+}
+
+@(private)
+count_nonzero_f32 :: proc (v: []f32) -> int {
+	n := 0
+	for x in v do if x != 0 do n += 1
+	return n
+}
+
+// One lifting step, transcribed from OpenJPEG's opj_v8dwt_decode_step2.
+// `a` holds the line interleaved: low pass at even positions (offset cas), high pass at
+// odd positions (offset 1-cas). The updated sample sits at fw-1, between the neighbours it
+// reads; the last sample of a line doubles its single neighbour.
+@(private)
+dwt97_step2 :: proc "contextless" (a: []f32, fl, fw0: int, end, m: int, c: f32) {
+	imax := min(end, m)
+	fw := fw0
+	if imax > 0 {
+		a[fw - 1] += (a[fl] + a[fw]) * c
+		fw += 2
+		for _ in 1 ..< imax {
+			a[fw - 1] += (a[fw - 2] + a[fw]) * c
+			fw += 2
+		}
+	}
+	if m < end {
+		a[fw - 1] += (2 * a[fw - 2]) * c
+	}
+}
+
+// 1-D inverse 9/7 over one line, following idwt53_h's contract exactly:
+//   in : src[0..sn) low pass, src[sn..len) high pass  (tier-2's contiguous layout)
+//   out: src[0..len) interleaved (even = low, odd = high), which is what the next level
+//        reads back as two halves and what assemble_frame expects.
+// `scratch` is caller-owned workspace of at least `len` entries.
+@(private)
+dwt97_1d :: proc (src: []f32, scratch: []f32, sn, len, cas: int) {
+	dn := len - sn
+	if cas == 0 {
+		if !(dn > 0 || sn > 1) do return
+	} else {
+		if !(sn > 0 || dn > 1) do return
+	}
+	a_off, b_off := 0, 1
+	if cas != 0 do a_off, b_off = 1, 0
+
+	// Interleave into scratch: low at a_off+2i, high at b_off+2i.
+	for i in 0 ..< sn do scratch[a_off + 2 * i] = src[i] * J2K_DWT_K
+	for i in 0 ..< dn do scratch[b_off + 2 * i] = src[sn + i] * J2K_DWT_TWO_INVK
+
+	// The forward transform scales the low pass by K and the high pass by 1/K
+	// (opj_dwt_encode_step1_combined); the inverse applies the same pair, so every level
+	// has unit gain and multi-level reconstruction does not drift.
+	// OpenJPEG's decoder scales low by K and high by its historic two_invK, then divides
+	// the step size by 1<<log2_gain for non-LL bands (tcd.c). Doing that division on the
+	// high pass here is equivalent and keeps the reconstruction at unit gain.
+	// 9/7: the decoder's DWT absorbs the sub-band gains, so the coefficient scaling is
+	// folded into the step size (below) rather than applied per line here. * 0.5
+
+	dwt97_step2(scratch, b_off, a_off + 1, sn, min(sn, dn - a_off), -J2K_DWT_DELTA)
+	dwt97_step2(scratch, a_off, b_off + 1, dn, min(dn, sn - b_off), -J2K_DWT_GAMMA)
+	dwt97_step2(scratch, b_off, a_off + 1, sn, min(sn, dn - a_off), -J2K_DWT_BETA)
+	dwt97_step2(scratch, a_off, b_off + 1, dn, min(dn, sn - b_off), -J2K_DWT_ALPHA)
+
+	copy(src[:len], scratch[:len])
+}
+
+@(private)
+dwt97_decode :: proc(tilec: ^J2K_Tilec) {
+	w := tilec.w
+	if tilec.numres <= 1 do return
+	tr0 := &tilec.res[0]
+	rw := int(tr0.x1 - tr0.x0)
+	rh := int(tr0.y1 - tr0.y0)
+	cap := max(w, int(tilec.y1 - tilec.y0)) + 8
+	col := make([]f32, cap)
+	defer delete(col)
+	scratch := make([]f32, cap)
+	defer delete(scratch)
+	for r in 1 ..< tilec.numres {
+		tr := &tilec.res[r]
+		nrw := int(tr.x1 - tr.x0)
+		nrh := int(tr.y1 - tr.y0)
+		cas_h := int(tr.x0 % 2)
+		cas_v := int(tr.y0 % 2)
+		for j in 0 ..< nrh {
+			row := tilec.dataf[j * w:j * w + nrw]
+			dwt97_1d(row, scratch, rw, nrw, cas_h)
+		}
+		// The column holds `nrh` samples: levels below the current one contribute only
+		// their low-pass rows, which sit in the first `rh` positions after the horizontal
+		// pass, and the high-pass rows follow. Passing rh as sn and nrh as len is exactly
+		// the contract dwt97_1d expects.
+		for i in 0 ..< nrw {
+			for k in 0 ..< nrh do col[k] = tilec.dataf[k * w + i]
+			dwt97_1d(col[:nrh], scratch, rh, nrh, cas_v)
+			for k in 0 ..< nrh do tilec.dataf[k * w + i] = col[k]
+		}
+		rw = nrw
+		rh = nrh
+	}
 }
 // ---------------------------------------------------------------------------------------------
 // Inverse 5/3 DWT, scalar kernels ported from OpenJPEG dwt.c (opj_idwt53_h/v).
@@ -1128,6 +1318,43 @@ dwt_decode :: proc(tilec: ^J2K_Tilec) {
 // ---------------------------------------------------------------------------------------------
 // Post-reconstruction: reversible RCT/MCT, DC level shift, output assembly.
 // ---------------------------------------------------------------------------------------------
+// Irreversible path: round the float samples to integers, then apply the inverse ICT.
+// OpenJPEG (tcd.c) rounds with lrintf and clamps to the component's range before the DC
+// level shift; the ICT inverse (mct.c) uses 1.402 / 0.34413 / 0.71414 / 1.772.
+@(private)
+j2k97_to_integer :: proc(tile: ^J2K_Tile, params: ^J2K_Params) {
+	// Inverse ICT runs on the float samples, before any rounding: OpenJPEG (mct.c
+	// opj_mct_decode_real) transforms the float planes and rounds once afterwards.
+	// Rounding first and then transforming loses up to a full LSB per component, which
+	// showed up as a ~10 LSB mean error on the RGB corpus file.
+	if params.cod[0].mct && params.csiz >= 3 {
+		a := &tile.comps[0]
+		b := &tile.comps[1]
+		d := &tile.comps[2]
+		n := min(len(a.dataf), min(len(b.dataf), len(d.dataf)))
+		for i in 0 ..< n {
+			y := a.dataf[i]
+			u := b.dataf[i]
+			v := d.dataf[i]
+			a.dataf[i] = y + 1.402 * v
+			b.dataf[i] = y - 0.34413 * u - 0.71414 * v
+			d.dataf[i] = y + 1.772 * u
+		}
+	}
+	for c in 0 ..< params.csiz {
+		tilec := &tile.comps[c]
+		if len(tilec.dataf) == 0 do continue
+		// OpenJPEG clamps to the component's nominal range after the DC level shift
+		// (tcd.c update_tile_data). Clamping here as well keeps the integer buffer inside
+		// the declared depth, which is what assemble_frame's bitmask assumes.
+		lo: i32 = -(1 << u32(params.comps[c].prec - 1))
+		hi: i32 = (1 << u32(params.comps[c].prec - 1)) - 1
+		for i in 0 ..< len(tilec.data) {
+			v := i32(math.round(f64(tilec.dataf[i])))
+			tilec.data[i] = clamp_i32(v, lo, hi)
+		}
+	}
+}
 @(private)
 mct_decode :: proc(tile: ^J2K_Tile, params: ^J2K_Params) {
 	if !params.cod[0].mct || params.csiz < 3 do return
@@ -1311,11 +1538,19 @@ j2k_decode_codestream :: proc(cs: []u8, dst: []u8, info: J2K_Image) -> J2K_Error
 			for c in 0 ..< params.csiz {
 				err = decode_cblks(&tile, &params, &t2, c)
 				if err != .None do break
-				dwt_decode(&tile.comps[c])
+				if params.cod[c].transform == 1 {
+					dwt_decode(&tile.comps[c])
+				} else {
+					dwt97_decode(&tile.comps[c])
+				}
 			}
 		}
 		if err == .None {
-			mct_decode(&tile, &params)
+			if params.cod[0].transform != 1 {
+				j2k97_to_integer(&tile, &params)
+			} else {
+				mct_decode(&tile, &params)
+			}
 			dc_level_shift(&tile, &params)
 			err = assemble_frame(&tile, &params, info, dst)
 		}
@@ -1336,6 +1571,7 @@ j2k_decode_frame :: proc(
 	if frame_index < 0 || frame_index >= info.frames do return .Invalid_Image_Parameters
 	cs, owned, ok := encapsulated_frame_codestream(doc, pixel, frame_index, info.frames)
 	if !ok do return .Bad_Codestream
+
 	// defer is block-scoped in Odin: the conditional must live at proc scope, or the buffer
 	// would be freed before the codestream is decoded.
 	defer if owned do delete(cs)

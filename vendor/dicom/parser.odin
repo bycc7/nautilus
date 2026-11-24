@@ -46,6 +46,9 @@ Parser :: struct {
 	h:          Handler,
 	opts:       Parse_Options,
 	stopped:    bool,
+	// trailing counts the bytes after the last complete top-level element that are too few to
+	// hold an element header: the file ends with stray bytes, which parse_dataset skips.
+	trailing:   int,
 	priv_slots: [MAX_PRIVATE_CREATORS]Private_Creator_Slot,
 	priv_len:   int,
 	n_elements: int, // every element, item and fragment, against Parse_Options.max_elements
@@ -112,14 +115,14 @@ parse_body :: proc(
 	ts:    Transfer_Syntax,
 	h:     Handler,
 	opts:  Parse_Options = {},
-) -> (end_pos: int, stopped: bool, err: Parse_Error) {
+) -> (end_pos: int, stopped: bool, trailing: int, err: Parse_Error) {
 	p := Parser{
 		c    = Cursor{buf = buf, pos = start},
 		h    = h,
 		opts = opts,
 	}
 	err = parse_dataset(&p, ts, len(buf), 0, false)
-	return p.c.pos, p.stopped, err
+	return p.c.pos, p.stopped, p.trailing, err
 }
 
 parse_dataset :: proc(
@@ -138,14 +141,25 @@ parse_dataset :: proc(
 	for p.c.pos < limit {
 		offset := p.c.pos
 		if depth == 0 && stop_u32 != 0 {
-			next_t := peek_tag(&p.c, ts.order) or_return
-			if tag_to_u32(next_t) >= stop_u32 {
+			next_t, pkerr := peek_tag(&p.c, ts.order)
+			if pkerr == .None && tag_to_u32(next_t) >= stop_u32 {
 				p.stopped = true
 				return .None
 			}
 		}
 
-		tag, vr, length := read_element_header(&p.c, ts.implicit_vr, ts.order) or_return
+		tag, vr, length, herr := read_element_header(&p.c, ts.implicit_vr, ts.order)
+		if herr != .None && depth == 0 && limit == len(p.c.buf) && limit - offset < ELEMENT_HEADER_MAX_BYTES {
+			// The file ends before a whole element header fits, so this cannot be an element:
+			// the dataset above it is complete and these are stray bytes. pydicom stops here
+			// without complaint, and refusing the file blanks a whole slice over a few bytes of
+			// junk — one file of a 1,884-slice CT series in the clinical corpus ends this way.
+			// Inside an item it stays an error: the enclosing length promises more data.
+			p.trailing = limit - offset
+			p.c.pos = offset
+			return .None
+		}
+		if herr != .None do return herr
 		p.diag = Diagnostic{tag = tag, offset = u32(offset), depth = u8(depth)}
 		bump_elements(p) or_return
 

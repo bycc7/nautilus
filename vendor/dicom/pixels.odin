@@ -1,5 +1,7 @@
 package dicom
 
+import "core:fmt"
+
 import "core:encoding/endian"
 
 // Unified pixel access. Every codec in this package has its own info/error types and its own
@@ -169,7 +171,10 @@ pixel_info :: proc (doc: ^Document) -> (info: Pixel_Info, err: Pixel_Error) {
 		bytes_per_sample = bps,
 		frame_bytes = frame_bytes,
 		subsampled_422 = subsampled_422,
-		native = .Encapsulated not_in pixel.flags,
+		// "Native" means the samples are stored uncompressed, which is a property of the
+		// transfer syntax, not of the element layout. A few encoders write uncompressed
+		// pixels with undefined length and items; those are still native.
+		native = !doc.ts.encapsulated,
 	}
 	return info, .None
 }
@@ -187,8 +192,43 @@ pixel_swap_in_place :: proc (dst: []u8, bps: int) {
 // Copies one native frame into `dst`, normalising byte order and PlanarConfiguration.
 @(private)
 pixel_native_frame :: proc (doc: ^Document, pixel: Element, info: Pixel_Info, frame: int, dst: []u8) -> Pixel_Error {
-	raw := document_value(doc, pixel)
 	need := info.frame_bytes * info.frames
+	if len(dst) < info.frame_bytes do return .Output_Too_Small
+
+	// Some encoders write uncompressed pixels with an undefined length and split them into
+	// items (the encapsulated layout) while declaring a non-encapsulated transfer syntax.
+	// The element carries .Encapsulated because it has fragments, so document_value() is nil;
+	// the fragments are the pixel data and have to be concatenated.
+	if .Encapsulated in pixel.flags {
+		frags := document_fragments(doc, pixel)
+		start := 1 if len(frags) > 1 else 0 // fragments[0] is the Basic Offset Table
+		total := 0
+		for i in start ..< len(frags) do total += int(frags[i].length)
+		if total < need do return .Invalid_Image_Parameters
+		// Copy only the requested frame: the fragments hold the whole series while `dst`
+		// holds one frame (a 432-frame study is 226 MB).
+		want_lo := frame * info.frame_bytes
+		want_hi := want_lo + info.frame_bytes
+		buf := doc.body if .In_Body in pixel.flags else doc.src
+		at := 0
+		copied := 0
+		for i in start ..< len(frags) {
+			f := frags[i]
+			if f.offset + u64(f.length) > u64(len(buf)) do return .Invalid_Image_Parameters
+			lo, hi := at, at + int(f.length)
+			at = hi
+			if hi <= want_lo || lo >= want_hi do continue
+			from := max(lo, want_lo) - lo
+			to := min(hi, want_hi) - lo
+			copy(dst[copied:][:to - from], buf[f.offset + u64(from):f.offset + u64(to)])
+			copied += to - from
+		}
+		if copied != info.frame_bytes do return .Invalid_Image_Parameters
+		if doc.ts.order == .Big do pixel_swap_in_place(dst[:info.frame_bytes], info.bytes_per_sample)
+		return .None
+	}
+
+	raw := document_value(doc, pixel)
 	if len(raw) < need do return .Invalid_Image_Parameters
 	src := raw[frame * info.frame_bytes:][:info.frame_bytes]
 	if len(dst) < info.frame_bytes do return .Output_Too_Small
