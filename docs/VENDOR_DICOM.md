@@ -41,7 +41,7 @@ cp -r D:/Odin/odin-dcm/dicom vendor/dicom
 
 # 3. 验证
 odin test vendor/dicom -o:speed
-odin build src -o:speed -out:nautilus.exe
+odin build src -o:speed -out:nautilus-viewer.exe
 odin test src -o:speed
 ```
 
@@ -60,7 +60,7 @@ Tag 面板的关键词来自库 API `dicom.tag_keyword(tag)`（含 50xx/60xx 等
 `--dump-tags` 用与 Tag 表完全相同的格式化路径打印所有根元素，可直接与 `dcmvalues` 对照：
 
 ```bash
-./nautilus.exe --dump-tags "D:/Odin/odin-dcm/Dcm/<file>.dcm" | grep 0028
+./nautilus-viewer.exe --dump-tags "D:/Odin/odin-dcm/Dcm/<file>.dcm" | grep 0028
 # (0028,0010) US Rows            711
 # (0028,0011) US Columns         768
 # (0028,0100) US BitsAllocated   16

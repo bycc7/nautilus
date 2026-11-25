@@ -290,7 +290,7 @@ main :: proc() {
 
 	if len(args) >= 2 && args[1] == "--self-test" {
 		if len(args) < 3 {
-			fmt.eprintln("usage: nautilus --self-test <file>...")
+			fmt.eprintln("usage: nautilus-viewer --self-test <file>...")
 			os.exit(2)
 		}
 		os.exit(self_test(args[2:]))

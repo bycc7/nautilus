@@ -491,7 +491,7 @@ flowchart LR
 | 结构/值对账（第一版）：1,483,147 个值 / 5,950 文件、3,736 个 SKIP | `tools/oracle_diff.py` 同语料，打开 pydicom 开关之前 |
 | 1-bit 99.33%→100%、ALOKA 16 位分段调色板 16.5%→100%、15 条调色板泄漏 | `--dump-rgba` 与 pydicom 逐像素比较；HEAD 与改动后的 `odin test src` 内存追踪对比。大端 OW 调色板的 2 个文件与 pydicom 的差异是上游已登记的 pydicom 缺陷，应用输出与 `dcmimg --oracle` 逐字节一致 |
 | 83 项库单测、上游 `verify.py` 14/14 | `odin test dicom`、`python tools/verify.py`（2026-11-24） |
-| 新语料扫描 981.6 ms / 9,687 文件；3,000 层序列 382.0 ms；18 个首帧最慢 41.6 ms | `nautilus.exe --self-test --dir`（2026-11-24，机器空闲） |
+| 新语料扫描 981.6 ms / 9,687 文件；3,000 层序列 382.0 ms；18 个首帧最慢 41.6 ms | `nautilus-viewer.exe --self-test --dir`（2026-11-24，机器空闲） |
 | 解析吞吐 9,522 files/s、3,763.5 MB/s（mmap）；5,504 files/s、2,175.4 MB/s（read）；0 错误、稳态 0 分配 | `dcmbench.exe <corpus> --passes=3` |
 | 结构/值对账（最终）：1,972,078 个值 / 9,687 文件、0 跳过 | `tools/oracle_diff.py` 打开 `convert_wrong_length_to_UN` 并登记 `FD`/`UN` 口径差之后 |
 | 现状：几千层序列卡死、DX 大图显示前几秒卡顿 | 讲者提供的事实（2026-11-24），非本项目实测 |

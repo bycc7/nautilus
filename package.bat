@@ -27,8 +27,8 @@ if errorlevel 1 (
   echo package: build failed
   exit /b 1
 )
-if not exist "%ROOT%nautilus.exe" (
-  echo package: nautilus.exe missing after build
+if not exist "%ROOT%nautilus-viewer.exe" (
+  echo package: nautilus-viewer.exe missing after build
   exit /b 1
 )
 if not exist "%ROOT%SDL3.dll" (
@@ -44,16 +44,19 @@ if not exist "%STAGE%" (
   exit /b 1
 )
 
-copy /y "%ROOT%nautilus.exe" "%STAGE%\" >nul
+copy /y "%ROOT%nautilus-viewer.exe" "%STAGE%\" >nul
 copy /y "%ROOT%SDL3.dll"    "%STAGE%\" >nul
 
 > "%STAGE%\README.txt" (
   echo Nautilus %VERSION%
   echo.
-  echo Double-click nautilus.exe to start.
+  echo Double-click nautilus-viewer.exe to start.
   echo.
-  echo SDL3.dll must stay next to nautilus.exe. Without it Windows
+  echo SDL3.dll must stay next to nautilus-viewer.exe. Without it Windows
   echo refuses to start the program with no message at all.
+  echo.
+  echo Keep the file name: Windows' Game Bar matches game names by file name,
+  echo and renaming this to nautilus.exe makes it ask for Xbox Game Bar.
   echo.
   echo Windows 10 or newer, 64-bit.
 )

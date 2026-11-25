@@ -5,7 +5,12 @@ set ODIN_CMD=odin
 if not "%ODIN%"=="" set ODIN_CMD=%ODIN%
 
 rem -o:speed matters: the LUT map loop is ~19x slower unoptimized.
-set OUT=nautilus.exe
+rem The exe name is not cosmetic. Windows Game Bar matches running processes against a
+rem Microsoft-shipped game list by file name, and "nautilus.exe" collides with an entry
+rem there. A match makes Windows ask for the game overlay; on a machine without Xbox Game
+rem Bar that request fails into the "ms-gamingoverlay" protocol prompt. Keep this name
+rem distinct from any game title.
+set OUT=nautilus-viewer.exe
 set RES=assets\nautilus.res
 
 rem --- exe icon ---------------------------------------------------------------
