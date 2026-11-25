@@ -151,7 +151,7 @@ mark_cursor :: proc(t: ^Study_Tree, entry: u32) {
 
 // Scan_Result is what a worker produces for one file. All strings are
 // cloned to the persistent heap because the worker's temp arena dies.
-@(private)
+@(private="package")
 Scan_Result :: struct {
 	path:     string,
 	ok:       bool,
@@ -229,13 +229,20 @@ read_text :: proc(doc: ^d.Document, tag: d.Tag) -> string {
 
 @(private)
 scan_one_file :: proc(doc: ^d.Document, path: string) -> Scan_Result {
-	r := Scan_Result{path = strings.clone(path)}
 	if err := d.document_open_file_opts(doc, path, d.TAG_PIXEL_DATA); err != .None {
-		return r
+		return Scan_Result{path = strings.clone(path)}
 	}
-	// The parse stops *before* PixelData, so look for the image geometry
-	// that precedes it: SR / RT objects carry no Rows/Columns and have
-	// nothing to show.
+	return scan_fields(doc, path)
+}
+
+// scan_fields reads the header fields from a document that is already open. It
+// is the shared half of scan_one_file: a single-file load reuses the parse it
+// needs for the frame, so the file is not opened twice.
+scan_fields :: proc(doc: ^d.Document, path: string) -> Scan_Result {
+	r := Scan_Result{path = strings.clone(path)}
+	// The early-stop parse stops *before* PixelData, so look for the image
+	// geometry that precedes it: SR / RT objects carry no Rows/Columns and
+	// have nothing to show.
 	if _, ok := d.document_find(doc, TAG_ROWS); !ok {
 		return r
 	}
@@ -266,6 +273,36 @@ scan_one_file :: proc(doc: ^d.Document, path: string) -> Scan_Result {
 	r.bits = read_int(doc, TAG_BITS_ALLOCATED)
 	r.ok = true
 	return r
+}
+
+// scan_result_free releases the strings scan_fields cloned.
+scan_result_free :: proc(r: ^Scan_Result) {
+	delete(r.path)
+	delete(r.study)
+	delete(r.series)
+	delete(r.study_date)
+	delete(r.modality)
+	delete(r.description)
+	delete(r.patient_id)
+	delete(r.patient_name)
+	delete(r.sop_uid)
+	r^ = {}
+}
+
+// free_scan_entry releases a heap Scan_Result produced for a Load_Result.
+free_scan_entry :: proc(entry: ^Scan_Result) {
+	if entry == nil do return
+	e := entry^
+	free(entry)
+	scan_result_free(&e)
+}
+
+// study_tree_from_single fills `tree` with one file's patient/study/series, so
+// a single-file open shows the same left pane a directory does. build_tree
+// clones what it keeps; the caller still owns and frees `entry`.
+study_tree_from_single :: proc(tree: ^Study_Tree, entry: Scan_Result) {
+	one := [1]Scan_Result{entry}
+	build_tree(tree, one[:])
 }
 
 @(private)
@@ -392,17 +429,7 @@ scan_directory :: proc(root: string, allocator := context.allocator) -> Study_Tr
 	// Every field `scan_one_file` clones must appear here — `sop_uid` was
 	// missing, which leaked one allocation per instance (1384 across a
 	// 693-file corpus scan and the rest of the suite).
-	for r in results {
-		delete(r.path)
-		delete(r.study)
-		delete(r.series)
-		delete(r.study_date)
-		delete(r.modality)
-		delete(r.description)
-		delete(r.patient_id)
-		delete(r.patient_name)
-		delete(r.sop_uid)
-	}
+	for &r in results do scan_result_free(&r)
 	return tree
 }
 

@@ -116,9 +116,6 @@ App_State :: struct {
 	// load_gen increments per load request; a worker result from an older
 	// generation is discarded (the user opened something else meanwhile).
 	load_gen: u64,
-	// pending is the worker payload waiting for `update` to install it.
-	pending:     Load_Result,
-	pending_set: bool,
 
 	// Directory mode. `tree` owns the scan result; `rows` is the flat
 	// list the sidebar renders (study / series headers and frames).
@@ -182,6 +179,11 @@ Load_Result :: struct {
 	gen:     u64,
 	vp:      int,
 	frame:   ^Cached_Frame,
+	// A single-file load also carries the header fields the sidebar groups on.
+	// It is a pointer on purpose: App_State embeds a [1024]Load_Result queue, so
+	// every byte here costs a kilobyte of state and the state is copied onto
+	// Skald's stack. Owned by the result; release with free_scan_entry.
+	entry:   ^Scan_Result,
 	err:     string,
 	open_ms: f64,
 }

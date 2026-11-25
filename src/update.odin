@@ -198,12 +198,19 @@ Worker_Job :: struct {
 @(private)
 worker_run :: proc(job: Worker_Job) -> Msg {
 	sw := init_stopwatch()
-	frame, err := load_frame_cpu(job.path)
+	frame, entry, err := load_frame_and_scan(job.path)
 	res := Load_Result{gen = job.gen, frame = frame, err = err, open_ms = elapsed_ms(&sw)}
+	if frame != nil {
+		slot := new(Scan_Result)
+		slot^ = entry
+		res.entry = slot
+	}
 
 	sync.lock(&inflight.lock)
-	if inflight.has_result && inflight.result.frame != nil {
-		free_uncached_frame(inflight.result.frame)
+	if inflight.has_result {
+		if inflight.result.frame != nil do free_uncached_frame(inflight.result.frame)
+		free_scan_entry(inflight.result.entry)
+		inflight.result.entry = nil
 	}
 	inflight.result = res
 	inflight.has_result = true
@@ -229,13 +236,15 @@ take_result :: proc() -> (res: Load_Result, ok: bool) {
 	return res, true
 }
 
-@(private)
+@(private="package")
 install_result :: proc(s: ^App_State, res: Load_Result) {
 	if res.gen != s.load_gen {
 		if res.frame != nil do free_uncached_frame(res.frame)
+		free_scan_entry(res.entry)
 		return
 	}
 	if res.err != "" || res.frame == nil {
+		free_scan_entry(res.entry)
 		s.status = .Failed
 		if s.err != "" do delete(s.err)
 		s.err = fmt.aprintf("%s", res.err)
@@ -248,6 +257,28 @@ install_result :: proc(s: ^App_State, res: Load_Result) {
 	// The painter reads per-pane frames; a single-file load must land in
 	// the active pane too, or the pane would draw "No Image".
 	s.vframes[s.active_vp] = f
+
+	// A single file is still a study: build the one-file tree so the left pane
+	// shows where the image came from, exactly as a directory scan does.
+	if res.entry != nil {
+		entry := res.entry^
+		free(res.entry)
+		if s.has_tree {
+			sidebar_destroy_rows(s.rows)
+			study_tree_destroy(&s.tree)
+		}
+		study_tree_from_single(&s.tree, entry)
+		scan_result_free(&entry)
+		s.has_tree = true
+		if s.expanded == nil do s.expanded = make(map[Series_Key]bool)
+		clear(&s.expanded) // indices are tree-scoped
+		s.rows = sidebar_build_rows(&s.tree, &s.expanded)
+		// patient, study, series: highlight the series card.
+		s.selected_row = 0
+		if len(s.rows) > 0 do s.selected_row = min(2, len(s.rows) - 1)
+		if len(s.tree.entries) > 0 do mark_cursor(&s.tree, 0)
+	}
+
 	if s.last_dir != "" do delete(s.last_dir)
 	s.last_dir = strings.clone(filepath.dir(s.path) if s.path != "" else "")
 
@@ -267,6 +298,10 @@ install_result :: proc(s: ^App_State, res: Load_Result) {
 	vp.tex_w = u32(f.info.cols)
 	vp.tex_h = u32(f.info.rows)
 	vp.has_tex = false // next draw uploads a fresh texture
+
+	// Same reason as install_cached: the panel re-opens the file, so refresh
+	// once per shown frame, not on every UI frame.
+	s.inspector_needs_refresh = true
 
 	set_status(s, fmt.aprintf("%s  %dx%d  %d frame(s)  W %.0f / L %.0f  (%.0f ms)",
 		short_name(s.path), f.info.rows, f.info.cols, f.info.frames,

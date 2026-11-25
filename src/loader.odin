@@ -82,6 +82,30 @@ load_frame_cpu :: proc(file: string) -> (frame: ^Cached_Frame, err: string) {
 	return frame_from_document(&doc, file)
 }
 
+// load_frame_and_scan is the single-file worker. It opens once and uses the same
+// document for the displayed frame and for the sidebar's one-file tree, so the
+// interactive path does not parse the file twice.
+load_frame_and_scan :: proc(path: string) -> (frame: ^Cached_Frame, entry: Scan_Result, err: string) {
+	doc: d.Document
+	d.document_init(&doc)
+	defer d.document_destroy(&doc)
+
+	if perr := d.document_open_file(&doc, path); perr != .None {
+		return nil, {}, fmt.aprintf("open failed: %v", perr)
+	}
+	entry = scan_fields(&doc, path)
+	if !entry.ok {
+		scan_result_free(&entry)
+		return nil, {}, "no image geometry"
+	}
+	frame, err = frame_from_document(&doc, path)
+	if frame == nil {
+		scan_result_free(&entry)
+		return nil, {}, err
+	}
+	return frame, entry, ""
+}
+
 // load_frame_bytes is the same pipeline for data that never touched the
 // disk: the remote viewer receives a .dcm over HTTP and decodes it from
 // the buffer. `key` is the synthetic Frame_Key path the caller wants the
