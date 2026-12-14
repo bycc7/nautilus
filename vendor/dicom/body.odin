@@ -28,7 +28,7 @@ prepare_dataset_body :: proc(
 	// T3: the inflation budget replaces the previous fixed 1 GiB cap. core:compress/deflate
 	// reports "output exceeds the cap" through the same error union as corrupt streams, so
 	// a buffer that reached exactly the budget is classified as a limit, not as bad data.
-	if derr := deflate.inflate_raw(inflated, raw[meta.data_offset:], -1, max_bytes, allocator); derr != nil {
+	if derr := deflate.decompress_raw(inflated, raw[meta.data_offset:], -1, compress.Options{max_output_size = max_bytes}, allocator); derr != nil {
 		// Output_Too_Short is how core:compress/deflate reports "the budget stopped the
 		// stream mid-block"; every other error is genuinely corrupt input.
 		if ge, is_ge := derr.(compress.General_Error); is_ge && ge == .Output_Too_Short {

@@ -71,7 +71,7 @@ zip_test_read :: proc(zip: []u8, allocator := context.allocator) -> ([]Zip_Test_
 			copy(data, body)
 		} else {
 			dyn := make([dynamic]u8, 0, uncomp_size, allocator)
-			if deflate.inflate_raw(&dyn, body, uncomp_size, allocator = allocator) != nil {
+			if deflate.decompress_raw(&dyn, body, uncomp_size, allocator = allocator) != nil {
 				return nil, false
 			}
 			data = dyn[:]

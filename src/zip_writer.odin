@@ -80,8 +80,8 @@ zip_file_add :: proc(z: ^Zip_File, name: string, data: []u8) -> os.Error {
 	defer if owned != nil do delete(owned)
 
 	if len(data) >= ZIP_DEFLATE_MIN {
-		dyn := make([dynamic]u8, 0, deflate.deflate_bound(len(data)))
-		if deflate.deflate_raw(&dyn, data) == nil && len(dyn) < len(data) {
+		dyn := make([dynamic]u8, 0, deflate.compress_raw_bound(len(data)))
+		if deflate.compress_raw(&dyn, data) == nil && len(dyn) < len(data) {
 			owned = dyn
 			payload = dyn[:]
 			method = ZIP_METHOD_DEFLATE
