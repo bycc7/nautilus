@@ -5,10 +5,12 @@ package nautilus
 // `load_frame_cpu` is the whole path short of the GPU upload: open the
 // file, extract pixel metadata + VOI/rescale/spacing, decode frame 0,
 // and run it through the 64K LUT into an RGBA8 buffer. It touches no
-// Skald or Vulkan state, which is what makes `--self-test` able to
+// renderer state, which is what makes `--self-test` able to
 // exercise the real code instead of a parallel implementation.
 
 import "core:fmt"
+import "core:math"
+import "core:mem"
 import "core:strings"
 import d "../vendor/dicom"
 
@@ -242,4 +244,77 @@ frame_to_rgba :: proc(f: ^Cached_Frame, opts: d.Render_Options, dst: []u8) -> bo
 		dst[i * 4 + 3] = 255
 	}
 	return true
+}
+
+// frame_bytes_gray16 copies a cached frame's raw 16-bit monochrome samples
+// into `dst` for the odui `.External_Gray16` upload path. Accepted only for
+// the format the shader windowing understands natively: photometric
+// Monochrome1/2, one sample per pixel, 16 bits allocated AND stored, 2 bytes
+// per sample. MONOCHROME1 is inverted per sample while copying (u16 bitwise
+// NOT), which is the data-plane pre-inversion the GPU path needs instead of a
+// shader invert bit. Little-endian byte pairs are kept as-is. Rotation and
+// flips stay out of this proc: orient_gray16 applies them on the upload
+// buffer, exactly like orient_rgba does for the CPU-LUT path. Any other
+// format returns ok=false and the caller falls back to the RGBA path.
+frame_bytes_gray16 :: proc(f: ^Cached_Frame, vp: ^Viewport_Window, dst: []u8) -> (w, h: int, ok: bool) {
+	info := f.info
+	w, ok = info.cols, false
+	h = info.rows
+	if info.samples != 1 || info.bytes_per_sample != 2 do return
+	if info.bits_allocated != 16 || info.bits_stored != 16 do return
+	if info.photometric != .Monochrome1 && info.photometric != .Monochrome2 do return
+	n := w * h
+	if n <= 0 || len(dst) < n * 2 do return
+
+	invert := info.photometric == .Monochrome1
+	src := ([^]u16)(raw_data(f.raw))
+	out := ([^]u16)(raw_data(dst))
+	if invert {
+		for i in 0 ..< n do out[i] = ~src[i]
+	} else {
+		for i in 0 ..< n do out[i] = src[i]
+	}
+	return w, h, true
+}
+
+// orient_gray16 is orient_rgba's 16-bit sample counterpart: produces the
+// displayed (rotated + flipped) version of a mapped Gray16 frame for the
+// texture upload, matching canvas_point_to_image exactly (the same transform
+// matrix, applied at sample granularity). Identity orientation returns `src`
+// itself — no copy, no allocation.
+orient_gray16 :: proc(
+	src:    []u8,
+	w, h:   int,
+	rotate: int,
+	flip_h, flip_v: bool,
+	allocator := context.allocator,
+) -> (out: []u8, ow: int, oh: int) {
+	rotated := rotate == 1 || rotate == 3
+	ow = rotated ? h : w
+	oh = rotated ? w : h
+	need := ow * oh * 2
+	if rotate == 0 && !flip_h && !flip_v {
+		return src[:min(len(src), need)], w, h
+	}
+	out = make([]u8, need, allocator)
+	s := ([^]u16)(raw_data(src))
+	o := ([^]u16)(raw_data(out))
+	for dy in 0 ..< oh {
+		dv := (f32(dy) + 0.5) / f32(oh)
+		for dx in 0 ..< ow {
+			u, v := (f32(dx) + 0.5) / f32(ow), dv
+			switch rotate {
+			case 1: u, v = v, 1 - u
+			case 2: u, v = 1 - u, 1 - v
+			case 3: u, v = 1 - v, u
+			case:
+			}
+			if flip_h do u = 1 - u
+			if flip_v do v = 1 - v
+			ix := clamp(int(u * f32(w)), 0, w - 1)
+			iy := clamp(int(v * f32(h)), 0, h - 1)
+			o[dy * ow + dx] = s[iy * w + ix]
+		}
+	}
+	return out, ow, oh
 }

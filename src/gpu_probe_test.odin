@@ -1,10 +1,10 @@
 package nautilus
 
 // Before opening a window, the app checks whether a Vulkan device exists.
-// Without one Skald's renderer_init returns false, run() returns, and the
+// Without one the renderer fails, run() returns, and the
 // process exits with no window and no message — the user double-clicks and
 // sees nothing at all. A GUI-subsystem binary has no console either, so even
-// Skald's stderr line is invisible. The probe turns that silence into an
+// The renderer's stderr line is invisible. The probe turns that silence into an
 // explanation.
 
 import "core:testing"

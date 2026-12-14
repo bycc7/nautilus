@@ -30,7 +30,7 @@ load_self_test :: proc(link: string) -> int {
 	s.remote.dialog.open = true
 	s.remote.dialog.link = fmt.aprintf("%s", link)
 
-	s, _ = update(s, Msg{kind = .Remote_Load})
+	s = update(s, Msg{kind = .Remote_Load})
 	if s.remote.loading == nil {
 		fmt.eprintfln("FAIL  会话未建立: %s", s.remote.dialog.err)
 		return 1
@@ -41,7 +41,7 @@ load_self_test :: proc(link: string) -> int {
 	// per frame while the transport has work; do the same here.
 	deadline := time.tick_now()
 	for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 20000 {
-		s, _ = update(s, Msg{kind = .Remote_Poll})
+		s = update(s, Msg{kind = .Remote_Poll})
 		if s.has_tree do break
 		if s.remote.dialog.err != "" {
 			fmt.eprintfln("FAIL  索引: %s", s.remote.dialog.err)
@@ -67,7 +67,7 @@ load_self_test :: proc(link: string) -> int {
 	checks := 0
 	deadline = time.tick_now()
 	for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 20000 {
-		s, _ = update(s, Msg{kind = .Remote_Poll})
+		s = update(s, Msg{kind = .Remote_Poll})
 
 		if f := s.vframes[s.active_vp]; f != nil {
 			if len(f.raw) == 0 {
@@ -99,7 +99,7 @@ load_self_test :: proc(link: string) -> int {
 	}
 
 	// The tag refresh runs from update once a frame is adopted.
-	s, _ = update(s, Msg{kind = .Noop})
+	s = update(s, Msg{kind = .Noop})
 	if len(s.inspector.rows) == 0 {
 		fmt.eprintfln("FAIL  标签面板为空（图像已显示）")
 		return 1
@@ -130,14 +130,14 @@ load_self_test :: proc(link: string) -> int {
 		fmt.println("LOAD SELF-TEST OK")
 		return 0
 	}
-	s, _ = update(s, Msg{kind = .Toggle_Cine})
+	s = update(s, Msg{kind = .Toggle_Cine})
 	shown := make(map[string]bool)
 	for step in 0 ..< min(s.remote.total * 2, 24) {
-		s, _ = update(s, Msg{kind = .Cine_Tick})
+		s = update(s, Msg{kind = .Cine_Tick})
 		want := s.tree.entries[s.flips[s.active_vp].frames[s.flips[s.active_vp].cursor]].path
 		deadline = time.tick_now()
 		for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 5000 {
-			s, _ = update(s, Msg{kind = .Remote_Poll})
+			s = update(s, Msg{kind = .Remote_Poll})
 			if f := s.vframes[s.active_vp]; f != nil && f.key.file == want {
 				shown[want] = true
 				break
@@ -178,12 +178,12 @@ load_self_test :: proc(link: string) -> int {
 		}
 		if row >= 0 {
 			before := s.remote.fetched
-			s, _ = update(s, Msg{kind = .Select_Row, row = row})
+			s = update(s, Msg{kind = .Select_Row, row = row})
 			// No playback: the click alone must switch the image.
 			switched := false
 			deadline = time.tick_now()
 			for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 8000 {
-				s, _ = update(s, Msg{kind = .Remote_Poll})
+				s = update(s, Msg{kind = .Remote_Poll})
 				if f := s.vframes[s.active_vp]; f != nil &&
 				   strings.contains(f.key.file, "/S2/") {
 					switched = true
@@ -202,12 +202,12 @@ load_self_test :: proc(link: string) -> int {
 			// Playback on the new series must keep it moving. It may already
 			// be running from the phase above; only start it when it is off,
 			// or the toggle would STOP it.
-			if !s.cine.playing do s, _ = update(s, Msg{kind = .Toggle_Cine})
+			if !s.cine.playing do s = update(s, Msg{kind = .Toggle_Cine})
 			seen := make(map[string]bool)
 			deadline = time.tick_now()
 			for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 8000 {
-				s, _ = update(s, Msg{kind = .Cine_Tick})
-				s, _ = update(s, Msg{kind = .Remote_Poll})
+				s = update(s, Msg{kind = .Cine_Tick})
+				s = update(s, Msg{kind = .Remote_Poll})
 				if f := s.vframes[s.active_vp]; f != nil do seen[f.key.file] = true
 				if len(seen) >= 3 do break
 				time.sleep(2 * time.Millisecond)
@@ -223,7 +223,7 @@ load_self_test :: proc(link: string) -> int {
 	// Drain the rest so the counters are final.
 	deadline = time.tick_now()
 	for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 20000 {
-		s, _ = update(s, Msg{kind = .Remote_Poll})
+		s = update(s, Msg{kind = .Remote_Poll})
 		if !remote_needs_poll(s) do break
 		time.sleep(2 * time.Millisecond)
 	}

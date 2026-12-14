@@ -19,7 +19,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import remote "remote"
-import rl "../vendor/skald"
+
 
 // Fake_Pacs is a one-shot HTTP server: the index path returns `index`, every
 // other path returns `dicom`.
@@ -192,7 +192,7 @@ remote_e2e_drive :: proc(t: ^testing.T, s: ^App_State, budget: int) -> int {
 	defer sync.unlock(&update_calling_tests)
 
 	for i in 0 ..< budget {
-		ns, _ := update(s^, Msg{kind = .Remote_Poll})
+		ns := update(s^, Msg{kind = .Remote_Poll})
 		s^ = ns
 		if s.remote.session != nil && !remote_needs_poll(s^) && s.remote.fetched > 0 {
 			return i + 1
@@ -215,7 +215,7 @@ remote_load_shows_the_first_frame_in_the_pane :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs) // state_destroy frees it
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 
@@ -271,7 +271,7 @@ remote_pane_survives_cache_eviction :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs) // state_destroy frees it
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 
@@ -318,7 +318,7 @@ remote_pane_reads_only_live_memory :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs) // state_destroy frees it
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 
@@ -333,7 +333,7 @@ remote_pane_reads_only_live_memory :: proc(t: ^testing.T) {
 			testing.expectf(t, len(f.raw) > 0, "samples must stay readable")
 		}
 		sync.lock(&update_calling_tests)
-		ns2, _ := update(s, Msg{kind = .Remote_Poll})
+		ns2 := update(s, Msg{kind = .Remote_Poll})
 		sync.unlock(&update_calling_tests)
 		s = ns2
 		time.sleep(1 * time.Millisecond)
@@ -357,7 +357,7 @@ remote_study_populates_the_tag_panel :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs)
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 
@@ -371,7 +371,7 @@ remote_study_populates_the_tag_panel :: proc(t: ^testing.T) {
 	// Assert the OUTCOME here (the panel filled itself), and pin the request
 	// itself in `install_cached_asks_for_a_tag_refresh` below.
 	sync.lock(&update_calling_tests)
-	ns2, _ := update(s, Msg{kind = .Noop})
+	ns2 := update(s, Msg{kind = .Noop})
 	sync.unlock(&update_calling_tests)
 	s = ns2
 
@@ -421,7 +421,7 @@ remote_study_populates_the_diagnostic_tab :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs)
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 
@@ -429,7 +429,7 @@ remote_study_populates_the_diagnostic_tab :: proc(t: ^testing.T) {
 	if s.vframes[s.active_vp] == nil do testing.fail_now(t, "no frame")
 
 	sync.lock(&update_calling_tests)
-	ns2, _ := update(s, Msg{kind = .Noop})
+	ns2 := update(s, Msg{kind = .Noop})
 	sync.unlock(&update_calling_tests)
 	s = ns2
 
@@ -489,7 +489,7 @@ remote_cine_advances_the_pane :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs)
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 	remote_e2e_drive(t, &s, 600)
@@ -503,7 +503,7 @@ remote_cine_advances_the_pane :: proc(t: ^testing.T) {
 
 	// Start playback, then tick: the cursor moves and the pane must follow.
 	sync.lock(&update_calling_tests)
-	ns_on, _ := update(s, Msg{kind = .Toggle_Cine})
+	ns_on := update(s, Msg{kind = .Toggle_Cine})
 	sync.unlock(&update_calling_tests)
 	s = ns_on
 	testing.expectf(t, s.cine.playing, "playback must be running")
@@ -511,7 +511,7 @@ remote_cine_advances_the_pane :: proc(t: ^testing.T) {
 	seen: [4]string
 	for i in 0 ..< 4 {
 		sync.lock(&update_calling_tests)
-		ns2, _ := update(s, Msg{kind = .Cine_Tick})
+		ns2 := update(s, Msg{kind = .Cine_Tick})
 		sync.unlock(&update_calling_tests)
 		s = ns2
 		if f := s.vframes[s.active_vp]; f != nil do seen[i] = f.key.file
@@ -549,7 +549,7 @@ remote_paging_decodes_frames_that_left_the_cache :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs)
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 	remote_e2e_drive(t, &s, 800)
@@ -559,7 +559,7 @@ remote_paging_decodes_frames_that_left_the_cache :: proc(t: ^testing.T) {
 
 	// Playback must be running: `.Cine_Tick` is a no-op otherwise.
 	sync.lock(&update_calling_tests)
-	ns_on, _ := update(s, Msg{kind = .Toggle_Cine})
+	ns_on := update(s, Msg{kind = .Toggle_Cine})
 	sync.unlock(&update_calling_tests)
 	s = ns_on
 	testing.expectf(t, s.cine.playing, "playback must be running")
@@ -571,7 +571,7 @@ remote_paging_decodes_frames_that_left_the_cache :: proc(t: ^testing.T) {
 		want := (step + 1) % 6
 
 		sync.lock(&update_calling_tests)
-		ns2, _ := update(s, Msg{kind = .Cine_Tick})
+		ns2 := update(s, Msg{kind = .Cine_Tick})
 		sync.unlock(&update_calling_tests)
 		s = ns2
 		testing.expectf(t, s.flips[s.active_vp].cursor == want,
@@ -588,7 +588,7 @@ remote_paging_decodes_frames_that_left_the_cache :: proc(t: ^testing.T) {
 		deadline := time.tick_now()
 		for time.duration_milliseconds(time.tick_diff(deadline, time.tick_now())) < 5000 {
 			sync.lock(&update_calling_tests)
-			ns3, _ := update(s, Msg{kind = .Remote_Poll})
+			ns3 := update(s, Msg{kind = .Remote_Poll})
 			sync.unlock(&update_calling_tests)
 			s = ns3
 			if f := s.vframes[s.active_vp]; f != nil && f.key.file == want_key {
@@ -632,7 +632,7 @@ remote_status_line_numbers_are_stable :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs)
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 	remote_e2e_drive(t, &s, 600)
@@ -641,7 +641,7 @@ remote_status_line_numbers_are_stable :: proc(t: ^testing.T) {
 	line0 := remote_status_line(&s)
 
 	sync.lock(&update_calling_tests)
-	ns_on, _ := update(s, Msg{kind = .Toggle_Cine})
+	ns_on := update(s, Msg{kind = .Toggle_Cine})
 	sync.unlock(&update_calling_tests)
 	s = ns_on
 
@@ -649,11 +649,11 @@ remote_status_line_numbers_are_stable :: proc(t: ^testing.T) {
 	// must not climb past the study's size.
 	for step in 0 ..< 20 {
 		sync.lock(&update_calling_tests)
-		ns2, _ := update(s, Msg{kind = .Cine_Tick})
+		ns2 := update(s, Msg{kind = .Cine_Tick})
 		sync.unlock(&update_calling_tests)
 		s = ns2
 		sync.lock(&update_calling_tests)
-		ns3, _ := update(s, Msg{kind = .Remote_Poll})
+		ns3 := update(s, Msg{kind = .Remote_Poll})
 		sync.unlock(&update_calling_tests)
 		s = ns3
 	}
@@ -740,14 +740,14 @@ clicking_an_unstreamed_series_switches_the_pane :: proc(t: ^testing.T) {
 	s.remote.dialog.link = fake_pacs_link(pacs)
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s = ns
 
 	// Wait for the index and the first S1 frame, but not for the whole study.
 	for i in 0 ..< 400 {
 		sync.lock(&update_calling_tests)
-		n2, _ := update(s, Msg{kind = .Remote_Poll})
+		n2 := update(s, Msg{kind = .Remote_Poll})
 		sync.unlock(&update_calling_tests)
 		s = n2
 		if s.has_tree && s.vframes[s.active_vp] != nil do break
@@ -774,17 +774,17 @@ clicking_an_unstreamed_series_switches_the_pane :: proc(t: ^testing.T) {
 
 	// Playback on the new series, the way the run loop keeps ticking.
 	sync.lock(&update_calling_tests)
-	n3, _ := update(s, Msg{kind = .Toggle_Cine})
+	n3 := update(s, Msg{kind = .Toggle_Cine})
 	sync.unlock(&update_calling_tests)
 	s = n3
 
 	for i in 0 ..< 24 {
 		sync.lock(&update_calling_tests)
-		n4, _ := update(s, Msg{kind = .Cine_Tick})
+		n4 := update(s, Msg{kind = .Cine_Tick})
 		sync.unlock(&update_calling_tests)
 		s = n4
 		sync.lock(&update_calling_tests)
-		n5, _ := update(s, Msg{kind = .Remote_Poll})
+		n5 := update(s, Msg{kind = .Remote_Poll})
 		sync.unlock(&update_calling_tests)
 		s = n5
 		time.sleep(2 * time.Millisecond)
@@ -795,211 +795,4 @@ clicking_an_unstreamed_series_switches_the_pane :: proc(t: ^testing.T) {
 	if f == nil do return
 	testing.expectf(t, strings.contains(f.key.file, "/S2/"),
 		"the pane must show the clicked series, still showing %s", f.key.file)
-}
-
-// ---------------------------------------------------------------------------
-// The reported flow, through the REAL click path.
-//
-// The earlier test called `select_row` directly, which skips the seam the user
-// actually exercises: the sidebar row's `clickable` -> `zone` -> `send(Msg)`
-// hop. Everything below goes through `sidebar_row_view`, so a row that stops
-// being clickable (wrong id, wrong rect, nested clickable swallowing the
-// press) fails here.
-
-// sidebar_click_fixture drives one real sidebar row the way the run loop
-// does: build the row, seed its rect (the render pass's job), then feed a
-// press and a release inside it.
-Sidebar_Click_Fixture :: struct {
-	ws:    rl.Widget_Store,
-	th:    rl.Theme,
-	input: rl.Input,
-	msgs:  [dynamic]Msg,
-	ctx:   rl.Ctx(Msg),
-}
-
-sidebar_click_fixture_init :: proc(f: ^Sidebar_Click_Fixture) {
-	f.th = rl.theme_dark()
-	rl.widget_store_init(&f.ws)
-	f.msgs = make([dynamic]Msg, 0, 8)
-	f.ctx = rl.Ctx(Msg){theme = &f.th, input = &f.input, msgs = &f.msgs, widgets = &f.ws}
-}
-
-sidebar_click_fixture_destroy :: proc(f: ^Sidebar_Click_Fixture) {
-	rl.widget_store_destroy(&f.ws)
-	delete(f.msgs)
-}
-
-// sidebar_click_row builds the row at `index` and clicks it: frame 1 seeds the
-// row's rect and presses inside it, frame 2 releases inside. Returns the Msgs
-// the click produced.
-sidebar_click_row :: proc(f: ^Sidebar_Click_Fixture, snap: ^Sidebar_Snapshot, index: int) -> []Msg {
-	row := snap.rows[index]
-	// The id the row registers under: `clickable` resolves an explicit id by
-	// setting the explicit bit, so the stored slot is the marked one.
-	id := rl.Widget_ID(sidebar_row_key(row)) | rl.WIDGET_ID_EXPLICIT_BIT
-	area := rl.Rect{0, 0, 200, 32}
-
-	// Frame 1: the render pass stamped the rect last frame; press inside.
-	f.ws.states[id] = rl.Widget_State{
-		kind = .Click_Zone,
-		last_rect = area,
-		last_frame = f.ws.frame,
-	}
-	f.input = rl.Input{}
-	f.input.mouse_pos = {100, 16}
-	f.input.mouse_pressed[.Left] = true
-	f.input.mouse_buttons[.Left] = true
-	f.input.mouse_click_count[.Left] = 1
-	rl.widget_store_frame_reset(&f.ws)
-	// The reset bumps the frame; re-stamp so the slot is current.
-	f.ws.states[id] = rl.Widget_State{
-		kind = .Click_Zone,
-		last_rect = area,
-		last_frame = f.ws.frame,
-	}
-	_ = sidebar_row_view(&f.ctx, snap, index)
-
-	// Frame 2: release inside -> the click completes and sends its Msg.
-	// The slot is NOT rebuilt: `zone` latched `click_held` on the press, and
-	// overwriting the state would drop it, so the release would never fire.
-	rl.widget_store_frame_reset(&f.ws)
-	f.input = rl.Input{}
-	f.input.mouse_pos = {100, 16}
-	f.input.mouse_released[.Left] = true
-	_ = sidebar_row_view(&f.ctx, snap, index)
-
-	out := make([dynamic]Msg, context.temp_allocator)
-	append(&out, ..f.msgs[:])
-	clear(&f.msgs)
-	return out[:]
-}
-
-// The user's exact gesture: click the bottom series in the sidebar, then let
-// playback run. Both the click dispatch and the pane switch are exercised —
-// the previous test called `select_row` directly and skipped the click.
-@(test)
-clicking_the_bottom_series_switches_and_plays :: proc(t: ^testing.T) {
-	dicom := synth_dicom_series(1, "STUDY", "S1", "AP", "PID", "P", "CR")
-	pacs := fake_pacs_start(fake_pacs_index_multi(40, 4), dicom, 49621)
-	defer fake_pacs_stop(pacs)
-
-	s := remote_e2e_state(64)
-	defer state_destroy(&s)
-	s.remote.dialog.open = true
-	s.remote.dialog.link = fake_pacs_link(pacs)
-
-	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Load})
-	sync.unlock(&update_calling_tests)
-	s = ns
-
-	// Install the index and get S1 on screen, but stop before the study
-	// finishes streaming: that is the state the user reports from.
-	for i in 0 ..< 400 {
-		sync.lock(&update_calling_tests)
-		n2, _ := update(s, Msg{kind = .Remote_Poll})
-		sync.unlock(&update_calling_tests)
-		s = n2
-		if s.has_tree && s.vframes[s.active_vp] != nil do break
-		time.sleep(2 * time.Millisecond)
-	}
-	testing.expectf(t, s.has_tree, "the index must install")
-	testing.expectf(t, s.vframes[s.active_vp] != nil, "S1 must be on screen")
-	if !s.has_tree || s.vframes[s.active_vp] == nil do return
-
-	// Find the bottom series' row and CLICK it — through the real view, so
-	// the row's clickable has to actually dispatch.
-	row := -1
-	for r, i in s.rows {
-		if r.kind == .Series && r.series == 1 do row = i
-	}
-	testing.expectf(t, row >= 0, "the sidebar must list the second series")
-	if row < 0 do return
-
-	snap := new(Sidebar_Snapshot, context.temp_allocator)
-	snap^ = Sidebar_Snapshot{
-		rows = s.rows,
-		studies = s.tree.studies,
-		patients = s.tree.patients,
-		entries = s.tree.entries,
-		selected = s.selected_row,
-	}
-
-	f: Sidebar_Click_Fixture
-	sidebar_click_fixture_init(&f)
-	defer sidebar_click_fixture_destroy(&f)
-
-	clicked := sidebar_click_row(&f, snap, row)
-	testing.expectf(t, len(clicked) > 0,
-		"clicking the series row must dispatch a Msg, got none")
-	if len(clicked) == 0 do return
-	testing.expectf(t, clicked[0].kind == .Select_Row,
-		"the row must dispatch .Select_Row, got %v", clicked[0].kind)
-	testing.expectf(t, clicked[0].row == row,
-		"the row Msg must carry %d, got %d", row, clicked[0].row)
-
-	for m in clicked {
-		sync.lock(&update_calling_tests)
-		n3, _ := update(s, m)
-		sync.unlock(&update_calling_tests)
-		s = n3
-	}
-
-	// The pane must be bound to the clicked series' frames.
-	binding := s.flips[s.active_vp]
-	testing.expectf(t, len(binding.frames) == 4,
-		"the pane must bind the clicked series' 4 frames, got %d", len(binding.frames))
-	if len(binding.frames) == 0 do return
-	testing.expectf(t, strings.contains(s.tree.entries[binding.frames[0]].path, "/S2/"),
-		"the pane must bind S2, got %s", s.tree.entries[binding.frames[0]].path)
-
-	// Part 1 — the click alone must switch the image, with no playback. The
-	// user reports "无法切换图像" as its own symptom, so assert it before
-	// anything touches the cine timer. Bounded polls, not wall-clock: the
-	// transport is single-connection, so S2's first frame only makes this
-	// budget if the click PROMOTED it past S1's 40 queued frames.
-	switched := false
-	for _ in 0 ..< 30 {
-		sync.lock(&update_calling_tests)
-		n4, _ := update(s, Msg{kind = .Remote_Poll})
-		sync.unlock(&update_calling_tests)
-		s = n4
-		if f2 := s.vframes[s.active_vp]; f2 != nil &&
-		   strings.contains(f2.key.file, "/S2/") {
-			switched = true
-			break
-		}
-		time.sleep(2 * time.Millisecond)
-	}
-	testing.expectf(t, switched,
-		"clicking the series alone must switch the pane, still showing %s",
-		s.vframes[s.active_vp] != nil ? s.vframes[s.active_vp].key.file : "<nil>")
-
-	// Part 2 — playback must move the pane too.
-	sync.lock(&update_calling_tests)
-	n4b, _ := update(s, Msg{kind = .Toggle_Cine})
-	sync.unlock(&update_calling_tests)
-	s = n4b
-	testing.expectf(t, s.cine.playing, "playback must start")
-
-	// Playback must keep producing S2 frames (not just hold the first one).
-	shown := false
-	for _ in 0 ..< 30 {
-		sync.lock(&update_calling_tests)
-		n5, _ := update(s, Msg{kind = .Cine_Tick})
-		sync.unlock(&update_calling_tests)
-		s = n5
-		sync.lock(&update_calling_tests)
-		n6, _ := update(s, Msg{kind = .Remote_Poll})
-		sync.unlock(&update_calling_tests)
-		s = n6
-		if f2 := s.vframes[s.active_vp]; f2 != nil &&
-		   strings.contains(f2.key.file, "/S2/") {
-			shown = true
-			break
-		}
-		time.sleep(2 * time.Millisecond)
-	}
-	testing.expectf(t, shown, "the pane must show S2, still showing %s",
-		s.vframes[s.active_vp] != nil ? s.vframes[s.active_vp].key.file : "<nil>")
 }

@@ -5,7 +5,7 @@ package nautilus
 // The window icon, run-length encoded. The artwork is a single flat
 // colour, so only coverage varies: the alpha plane is stored and the
 // colour applied at load time (APP_ICON_RGB). Straight, not
-// premultiplied — SDL wants straight RGBA8.
+// premultiplied — the GPU texture wants straight RGBA8.
 //
 // APP_ICON_RUNS is (alpha, count) pairs covering
 // APP_ICON_SIZE * APP_ICON_SIZE pixels, in row-major order.
@@ -191,7 +191,7 @@ APP_ICON_RUNS := [][2]u8{
 	{0,255},{0,255},{0,255},{0,255},{0,255},{0,255},{0,255},{0,255},{0,255},{0,255},{0,185},
 }
 
-// app_icon_rgba expands the runs into the straight RGBA8 buffer SDL wants.
+// app_icon_rgba expands the runs into the straight RGBA8 buffer the window wants.
 // The caller owns the result.
 app_icon_rgba :: proc(allocator := context.allocator) -> (rgba: []u8, ok: bool) {
 	n := APP_ICON_SIZE * APP_ICON_SIZE

@@ -4,8 +4,8 @@ package nautilus
 // 存活 worker，每个独占一个可复用 `dicom.Document`；任务按「当帧 > 预取」
 // 优先级排队，同 Frame_Key 只执行一次。
 //
-// 结果不回投 SDL 事件（那需要 Skald 的窗口 id），而是进 `completed`
-// 队列；主线程每帧 drain 一次，这与 §4.2.1 的 SDL_PushEvent 语义等价，
+// 结果不回投窗口事件，而是进 `completed`
+// 队列；主线程每帧 drain 一次，这与事件推送语义等价，
 // 且让池在 headless 测试里可用。
 
 import "base:runtime"

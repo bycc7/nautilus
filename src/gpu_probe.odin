@@ -1,20 +1,17 @@
 package nautilus
 
-// A Vulkan probe that runs before Skald opens a window.
+// A Vulkan probe that runs before the window opens.
 //
-// Skald's renderer_init returns false when there is no Vulkan device, and
-// `run` then returns without a word. The process exits: no window, no dialog,
-// nothing. That silence is worse than the failure itself — the user cannot
-// tell a missing driver from a broken program.
-//
-// The probe answers "can this machine render at all?" so main can say why.
+// A GUI-subsystem process with no working GPU driver would exit without a
+// word — no window, no dialog, nothing. That silence is worse than the
+// failure itself: the user cannot tell a missing driver from a broken
+// program. The probe answers "is there a graphics stack at all?" so main
+// can say why.
 
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import win32 "core:sys/windows"
-import vk "vendor:vulkan"
-import sdl3 "vendor:sdl3"
 
 Gpu_Probe :: enum u8 {
 	Ok,
@@ -50,26 +47,20 @@ gpu_failure_message :: proc(res: Gpu_Probe) -> string {
 	return ""
 }
 
-// gpu_probe asks Vulkan itself, the same question Skald asks a moment later:
-// is there a loader, and does any driver offer a device?
-//
-// It builds a throwaway instance — no window, no surface — so it can run
-// before Skald creates anything. A failure here means renderer_init would
-// have failed too, and the user gets an explanation instead of silence.
+// gpu_probe asks whether a Vulkan loader is present on this machine.
 gpu_probe :: proc() -> Gpu_Probe {
 	// Answers exactly one question: is there a Vulkan loader on this machine?
 	//
 	// That is the failure this app actually hit — a server board with no GPU
-	// driver installs no loader, and Skald then exits without a word. A
-	// deeper probe is not worth the risk: creating a Vulkan instance before
-	// Skald's own setup crashed the process (0xC0000005) on a machine WITH a
+	// driver installs no loader, and the window then exits without a word. A
+	// deeper probe is not worth the risk: creating a full Vulkan instance
+	// crashed the process (0xC0000005) on a machine WITH a
 	// working GPU, and the registry key older docs point at
 	// (SOFTWARE\Khronos\Vulkan\Drivers) no longer exists on current AMD
 	// drivers, so it reported a false failure.
 	//
-	// Skald's renderer_init still owns the authoritative check; if it fails
-	// with a loader present, the user gets a window-less exit as before — but
-	// the common case (no Vulkan at all) is now explained.
+	// The renderer still owns the authoritative check; the common case
+	// (no Vulkan/GPU stack at all) is at least explained now.
 	when ODIN_OS == .Windows {
 		name := win32.utf8_to_utf16("vulkan-1.dll", context.temp_allocator)
 		lib := win32.LoadLibraryW(cstring16(raw_data(name)))

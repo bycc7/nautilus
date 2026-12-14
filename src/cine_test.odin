@@ -45,7 +45,7 @@ clear_measure_only_touches_active_viewport :: proc(t: ^testing.T) {
 	s.viewports[1].measure.value = 12
 	s.viewports[1].angle = Angle_State{count = 3, shown = true, deg = 30}
 
-	ns, _ := update(s, Msg{kind = .Clear_Measure})
+	ns := update(s, Msg{kind = .Clear_Measure})
 
 	testing.expect(t, !ns.viewports[1].measure.shown)
 	testing.expect_value(t, ns.viewports[1].measure.value, 0.0)
@@ -63,13 +63,13 @@ clear_measure_only_touches_active_viewport :: proc(t: ^testing.T) {
 tool_defaults_to_none_and_round_trips :: proc(t: ^testing.T) {
 	s: App_State
 	testing.expect_value(t, s.tool, Tool.None)
-	ns, _ := update(s, Msg{kind = .Set_Tool, row = int(Tool.Length)})
+	ns := update(s, Msg{kind = .Set_Tool, row = int(Tool.Length)})
 	testing.expect_value(t, ns.tool, Tool.Length)
-	ns, _ = update(ns, Msg{kind = .Set_Tool, row = int(Tool.Length)})
+	ns = update(ns, Msg{kind = .Set_Tool, row = int(Tool.Length)})
 	testing.expect_value(t, ns.tool, Tool.None) // clicking again turns it off
-	ns, _ = update(ns, Msg{kind = .Set_Tool, row = int(Tool.Angle)})
+	ns = update(ns, Msg{kind = .Set_Tool, row = int(Tool.Angle)})
 	testing.expect_value(t, ns.tool, Tool.Angle)
-	ns, _ = update(ns, Msg{kind = .Set_Tool, row = int(Tool.None)})
+	ns = update(ns, Msg{kind = .Set_Tool, row = int(Tool.None)})
 	testing.expect_value(t, ns.tool, Tool.None)
 }
 
@@ -100,7 +100,7 @@ angle_tool_takes_clicks_without_chord :: proc(t: ^testing.T) {
 escape_disarms_the_tool :: proc(t: ^testing.T) {
 	s: App_State
 	s.tool = .Length
-	ns, _ := update(s, Msg{kind = .Clear_Measure})
+	ns := update(s, Msg{kind = .Clear_Measure})
 	testing.expect_value(t, ns.tool, Tool.None)
 }
 
@@ -266,7 +266,7 @@ escape_clears_all_annotations :: proc(t: ^testing.T) {
 	})
 	testing.expect_value(t, len(s.viewports[0].annotations), 2)
 
-	ns, _ := update(s, Msg{kind = .Clear_Measure})
+	ns := update(s, Msg{kind = .Clear_Measure})
 	testing.expect_value(t, len(ns.viewports[0].annotations), 0)
 	testing.expect_value(t, ns.tool, Tool.None)
 }

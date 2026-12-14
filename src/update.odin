@@ -2,7 +2,7 @@ package nautilus
 
 // Task 6 (M1): update + the worker hand-off.
 //
-// Skald delivers only Msg *values* to update, so anything bulky a
+// update receives only Msg *values* to update, so anything bulky a
 // worker or the file-dialog callback produces goes into `inflight`, a
 // mutex-protected slot drained by update on the next frame. That keeps
 // state a value type with no global app pointer.
@@ -13,9 +13,10 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:thread"
-import rl "../vendor/skald"
-import sdl3 "vendor:sdl3"
 import "core:time"
+import "base:runtime"
+import odui_core "odui:core"
+import odui_platform "odui:platform/win32"
 
 // Msg_Kind tags what update should do. Msg is a struct rather than an
 // enum so list rows can carry their index (`row`) without a side channel.
@@ -166,13 +167,17 @@ set_status :: proc(s: ^App_State, msg: string) {
 	s.status_text = fmt.aprintf("%s", msg)
 }
 
-// begin_load records the request and returns the worker command.
-begin_load :: proc(s: ^App_State, path: string) -> rl.Command(Msg) {
+// begin_load records the request and starts the decode on an odui job
+// thread (odu_begin_load); the result lands in `inflight` and the completion
+// parks a Load_Done Msg for the next frame. A headless test has no odui App:
+// the job stays parked (nothing dispatches it),
+// and the caller drives install_result itself.
+begin_load :: proc(s: ^App_State, path: string) {
 	if path == "" {
-		return {}
+		return
 	}
 	if s.status == .Ready && path == s.path {
-		return {}
+		return
 	}
 
 	if s.path != "" do delete(s.path)
@@ -186,8 +191,48 @@ begin_load :: proc(s: ^App_State, path: string) -> rl.Command(Msg) {
 	job: Worker_Job
 	job.gen = s.load_gen
 	job.path = s.path
-	cmd := rl.cmd_thread(Msg, job, worker_run)
-	return cmd
+	if g_odu_app != nil {
+		odu_begin_load(g_odu_app, s, job)
+	}
+}
+
+// Odu_Load_Job carries the worker request to the odui job thread; heap
+// allocated because jobs_run only stores a rawptr.
+@(private)
+Odu_Load_Job :: struct {
+	state: ^App_State,
+	job:   Worker_Job,
+}
+
+// odu_begin_load starts the frame decode on an odui job thread; the decode
+// result is published into `inflight` by worker_run.
+odu_begin_load :: proc(cx: ^odui_core.App, s: ^App_State, job: Worker_Job) {
+	if cx == nil do return
+	odu_job := new(Odu_Load_Job, cx.allocator)
+	odu_job^ = Odu_Load_Job{state = s, job = job}
+	if !odui_core.jobs_run(cx, odu_load_worker, odu_job, on_odu_load_done) {
+		free(odu_job, cx.allocator)
+		set_status(s, "后台加载启动失败")
+	}
+}
+
+@(private)
+odu_load_worker :: proc "contextless" (p: rawptr) {
+	j := (^Odu_Load_Job)(p)
+	// A fresh OS thread has a default context; the decode result must be
+	// owned by the process heap, which outlives this thread.
+	context = runtime.default_context()
+	_ = worker_run(j.job)
+}
+
+// on_odu_load_done runs on the UI thread (jobs on_done contract): wake
+// update so it drains `inflight` and installs the frame.
+@(private)
+on_odu_load_done :: proc(cx: ^odui_core.App, p: rawptr) {
+	j := (^Odu_Load_Job)(p)
+	s := j.state
+	free(j, cx.allocator)
+	odu_send(s, Msg{kind = .Load_Done})
 }
 
 Worker_Job :: struct {
@@ -390,7 +435,7 @@ apply_viewport_delta :: proc(s: ^App_State, d: Viewport_Delta) -> bool {
 // ---------------------------------------------------------------------------
 // update
 
-update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
+update :: proc(s: App_State, m: Msg) -> App_State {
 	ns := s
 	// Adopt a finished scan before anything can return early: several
 	// branches below return their own Command, which would otherwise
@@ -399,9 +444,9 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 
 	switch m.kind {
 	case .Open_Dialog:
-		// Windows parks the request for `view`'s modal COM picker; the
-		// other platforms launch skald's native SDL dialog command.
-		return ns, picker_command(.File)
+		// Park the request for the root view's synchronous odui native
+		// picker (odu_drain_picker, called after update ran this frame).
+		odu_picker = .File
 
 	case .Load_Requested:
 		sync.lock(&inflight.lock)
@@ -409,9 +454,8 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		inflight.path = ""
 		inflight.has_path = false
 		sync.unlock(&inflight.lock)
-		cmd := begin_load(&ns, path)
+		begin_load(&ns, path)
 		delete(path)
-		return ns, cmd
 
 	case .Load_Done:
 		if res, ok := take_result(); ok {
@@ -422,9 +466,12 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		if start_path != "" {
 			p := start_path
 			start_path = ""
-			cmd := os.is_dir(p) ? begin_scan(&ns, p) : begin_load(&ns, p)
+			if os.is_dir(p) {
+				begin_scan(&ns, p)
+			} else {
+				begin_load(&ns, p)
+			}
 			delete(p)
-			return ns, cmd
 		}
 
 	case .Reset_Window:
@@ -447,13 +494,12 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 		vp.has_tex = false
 
 	case .Open_Directory:
-		return ns, picker_command(.Folder)
+		odu_picker = .Folder
 
 	case .Tree_Scanned:
 		if path, ok := scan_slot_take(); ok {
-			cmd := begin_scan(&ns, path)
+			begin_scan(&ns, path)
 			delete(path)
-			return ns, cmd
 		}
 
 
@@ -494,7 +540,7 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 				i64(m.row), now_ms) {
 				r := ns.inspector.rows[m.row]
 				c := strings.clone_to_cstring(tag_copy_text(r), context.temp_allocator)
-				_ = sdl3.SetClipboardText(c)
+				_ = clipboard_copy_text(c)
 				if ns.inspector.toast != "" do delete(ns.inspector.toast)
 				ns.inspector.toast = fmt.aprintf("已复制 %s", r.keyword)
 				ns.inspector.tag_last_row = -1
@@ -559,10 +605,11 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 
 	case .Erase_Under_Cursor:
 		// Delete removes whatever drawing sits under the pointer, without
-		// arming a tool first.
+		// arming a tool first. The pointer image position lives in the
+		// root view's gesture state (P4), written by vp_ext_build's probe.
 		if vp := vp_active(&ns); vp != nil {
-			if vp_cursor_valid && len(vp.annotations) > 0 {
-				annotations_delete_at(&vp.annotations, vp_cursor_image, erase_tolerance(vp))
+			if odu_gesture.cursor_valid && len(vp.annotations) > 0 {
+				annotations_delete_at(&vp.annotations, odu_gesture.cursor_image, erase_tolerance(vp))
 			}
 		}
 
@@ -672,9 +719,8 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	if pending_scan {
 		pending_scan = false
 		if path, ok := scan_slot_take(); ok {
-			cmd := begin_scan(&ns, path)
+			begin_scan(&ns, path)
 			delete(path)
-			return ns, cmd
 		}
 	}
 	if ns.inspector_needs_refresh && ns.inspector.open && ns.frame != nil {
@@ -686,16 +732,16 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	}
 
 	if p, ok := take_dropped(); ok {
-		cmd := os.is_dir(p) ? begin_scan(&ns, p) : begin_load(&ns, p)
+		if os.is_dir(p) {
+			begin_scan(&ns, p)
+		} else {
+			begin_load(&ns, p)
+		}
 		delete(p)
-		return ns, cmd
 	}
-	// Fold the painter's drag result (W/L / pan / zoom) into the real
-	// viewport state, then clear it for the next frame.
-	if pending_delta.active {
-		apply_viewport_delta(&ns, pending_delta)
-		pending_delta = {}
-	}
+	// P4: viewport gestures write the viewport directly (vp_ext_build), so
+	// there is no painter delta left to fold. apply_viewport_delta stays
+	// for the finished-measurement / annotation / zoom Msg paths in tests.
 	// Divider drag: the painter records the gesture, this folds it in.
 	if insp_drag_dirty {
 		insp_drag_dirty = false
@@ -707,31 +753,25 @@ update :: proc(s: App_State, m: Msg) -> (App_State, rl.Command(Msg)) {
 	// session is open (one nil check).
 	remote_pump(&ns)
 
-	// Cine: keep exactly one tick in flight while playing. Arming here (not
-	// at each entry point) means every way playback can start - Space, the
-	// toolbar, auto-start after a scan - gets a timer, and none doubles up.
-	if ns.cine.playing && !ns.cine.armed {
-		ns.cine.armed = true
-		return ns, rl.cmd_delay(cine_interval_s(&ns.cine), Msg{kind = .Cine_Tick})
-	}
-	return ns, {}
+	return ns
 }
 
-// dialog_request tells `view` to open a picker on this frame. Only one
+// clipboard_copy_text puts text on the OS clipboard through odui's platform
+// bridge (the tag row double-click copy).
+clipboard_copy_text :: proc(text: cstring) -> bool {
+	when ODIN_OS == .Windows {
+		return odui_platform.clipboard_set(nil, string(text))
+	} else {
+		return false
+	}
+}
+
+// Dialog_Request tags which native picker the root view must run. Only one
 // can be up at a time, so a single slot is enough.
 Dialog_Request :: enum u8 {
 	None,
 	File,
 	Folder,
-}
-
-@(private)
-dialog_request := Dialog_Request.None
-
-// last_dir_snapshot copies the remembered directory for the dialog to
-// seed itself with; "" lets Windows pick.
-last_dir_snapshot :: proc(dir: string) -> string {
-	return dir
 }
 
 // queue_dropped_dir marks the picked path as a directory to scan.

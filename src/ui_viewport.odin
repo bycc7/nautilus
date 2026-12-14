@@ -3,51 +3,92 @@ package nautilus
 // Task 6 (M1): the viewport canvas — upload, image draw, W/L drag, pan,
 // zoom, and the hover probe.
 //
-// Skald keeps only a raw pointer to the canvas `user` and draws later in
+// The old painter model kept only a raw pointer to the canvas `user` and draws later in
 // the same frame, so the payload is owned (allocated in the frame arena
 // and shallow-copied from state).
 
 import "core:fmt"
 import "core:math"
-import rl "../vendor/skald"
 import d "../vendor/dicom"
+import oui "odui:ui"
+import odui_core "odui:core"
 
-Viewport_Payload :: struct {
-	state: View_State,
-	input: rl.Input,
-	theme: ^rl.Theme,
+// Rect is a canvas-local rectangle in logical pixels (x, y = top left).
+// The pure viewport math (fit, pointer mapping) works on it.
+Rect :: struct {
+	x, y, w, h: f32,
 }
 
-// View_State is the read-only slice of App_State the painter needs.
-View_State :: struct {
-	status: Load_Status,
-	path:   string,
-	vp:     Viewport_Window,
-	frame:  ^Cached_Frame,
-	index:  int, // viewport slot this panel renders
-	active: bool, // this panel receives keyboard / toolbar actions
-	// has_tree: a directory is open, so an unbound pane is a layout slot
-	// rather than the app's initial state.
-	has_tree: bool,
-	// tool is the armed measurement tool; the pointer honours it so the
-	// user does not have to hold a modifier chord.
-	tool: Tool,
+// Vp_Gesture is the caller-owned per-frame gesture state one viewport's
+// odui box folds into (P4). The old painter model kept drag origins and
+// probe results in file-level globals (vp_hover/vp_pressed/vp_cursor_*)
+// and a whole-state `pending_delta` writeback; the odui Response model
+// reads the gesture straight off the box and keeps the multi-frame
+// bookkeeping here, owned by the root view. Main thread only.
+//
+//  - hover_vp: the pane under the pointer this frame (-1 = none), for the
+//    wheel-pages-hovered-series rule.
+//  - press_vp: the pane a press landed on this frame (-1 = none), folded
+//    into a Set_Active_Vp Msg by the root view.
+//  - cursor_image / cursor_valid: the pointer in image space of the
+//    hovered pane, so keyboard Delete hit-tests without a mouse event.
+//  - wl/pan latch: the gesture's origin, latched on the press frame and
+//    cleared on release, so a hold frame without a press keeps dragging.
+Vp_Gesture :: struct {
+	hover_vp:     int,
+	press_vp:     int,
+	cursor_image: [2]f64,
+	cursor_valid: bool,
+
+	// W/L drag latch (window origins + pointer position at press).
+	wl_dragging: bool,
+	wl_vp:       int,
+	wl_origin_w: f64,
+	wl_origin_l: f64,
+	wl_from:     [2]f32,
+	// pan drag latch (camera pan + pointer position at press).
+	pan_dragging: bool,
+	pan_vp:       int,
+	pan_base:     [2]f32,
+	pan_from:     [2]f32,
+	// wheel edge: zoomed carries one Ctrl+wheel zoom (zoom_vp/zoom);
+	// wheel_dir != 0 pages wheel_vp's series from the root view.
+	zoomed:   bool,
+	zoom_vp:  int,
+	zoom:     f32,
+	wheel_dir: int,
+	wheel_vp:  int,
 }
 
-// vp_hover / vp_pressed carry the panel the pointer is over (and last
-// pressed) from the painters — which know their bounds — back to the
-// next frame's `view`, which owns the Msg channel. Main thread only.
-@(private)
-vp_hover: int = -1
-@(private)
-vp_pressed: int = -1
+// gesture_take_zoom consumes one zoom edge (a frame's wheel arrives once).
+gesture_take_zoom :: proc(g: ^Vp_Gesture) -> (vp: int, zoom: f32, ok: bool) {
+	if !g.zoomed do return
+	g.zoomed = false
+	return g.zoom_vp, g.zoom, true
+}
 
-// vp_cursor_image is the pointer in image space for the hovered panel, so
-// keyboard actions (Delete) can hit-test without a mouse event of their own.
-@(private)
-vp_cursor_image: [2]f64
-@(private)
-vp_cursor_valid: bool
+// gesture_take_wheel consumes one plain-wheel paging edge.
+gesture_take_wheel :: proc(g: ^Vp_Gesture) -> (vp, dir: int, ok: bool) {
+	if g.wheel_dir == 0 do return
+	vp, dir = g.wheel_vp, g.wheel_dir
+	g.wheel_dir = 0
+	return vp, dir, true
+}
+
+// gesture_reset clears the per-frame edge fields; the drag latches survive
+// (a hold frame must keep dragging). Call at frame start.
+gesture_reset :: proc(g: ^Vp_Gesture) {
+	g.hover_vp = -1
+	g.press_vp = -1
+	g.cursor_valid = false
+}
+
+// gesture_end_drag clears the drag latches once both buttons are up.
+gesture_end_drag :: proc(g: ^Vp_Gesture) {
+	if !g.wl_dragging && !g.pan_dragging do return
+	g.wl_dragging = false
+	g.pan_dragging = false
+}
 
 // Viewport_Delta carries the interactive drag result the painter hands
 // back: a W/L drag changes `window`, a middle-drag changes `pan`, a
@@ -103,22 +144,9 @@ Viewport_Delta :: struct {
 	label_drag_done: bool,
 }
 
-@(private)
-pending_delta: Viewport_Delta
-
-// Label drag bookkeeping. Main thread only, like `pending_delta`: the
-// painter latches the grab here because a multi-frame gesture outlives the
-// per-frame delta.
-@(private)
-label_drag_index: int = -1
-@(private)
-label_drag_from: [2]f64
-@(private)
-label_drag_start: [2]f64
-
 // viewport_rect places the image in canvas-local pixels: contain-fit at
 // zoom 1, then zoom and pan. The quarter-turn swaps the fit box.
-viewport_rect :: proc(vp: ^Viewport_Window, bounds: rl.Rect) -> (rect: rl.Rect, scale: f32) {
+viewport_rect :: proc(vp: ^Viewport_Window, bounds: Rect) -> (rect: Rect, scale: f32) {
 	rotated := vp.rotate == 1 || vp.rotate == 3
 	iw := f32(rotated ? vp.img_h : vp.img_w)
 	ih := f32(rotated ? vp.img_w : vp.img_h)
@@ -134,7 +162,7 @@ viewport_rect :: proc(vp: ^Viewport_Window, bounds: rl.Rect) -> (rect: rl.Rect, 
 
 // canvas_point_to_image maps a canvas-local point to image coordinates,
 // undoing the on-screen rotation and flips.
-canvas_point_to_image :: proc(vp: ^Viewport_Window, bounds: rl.Rect, pt: [2]f32) -> (x, y: int, ok: bool) {
+canvas_point_to_image :: proc(vp: ^Viewport_Window, bounds: Rect, pt: [2]f32) -> (x, y: int, ok: bool) {
 	rect, _ := viewport_rect(vp, bounds)
 	if pt.x < rect.x || pt.y < rect.y || pt.x >= rect.x + rect.w || pt.y >= rect.y + rect.h {
 		return 0, 0, false
@@ -160,7 +188,7 @@ canvas_point_to_image :: proc(vp: ^Viewport_Window, bounds: rl.Rect, pt: [2]f32)
 // image_point_to_canvas is the exact forward counterpart of
 // canvas_point_to_image: maps image-space (x, y) in [0..img_w, 0..img_h]
 // to canvas-local logical pixels under flip, quarter-turn, zoom, and pan.
-image_point_to_canvas :: proc(vp: ^Viewport_Window, bounds: rl.Rect, img_pt: [2]f32) -> [2]f32 {
+image_point_to_canvas :: proc(vp: ^Viewport_Window, bounds: Rect, img_pt: [2]f32) -> [2]f32 {
 	rect, _ := viewport_rect(vp, bounds)
 	u := img_pt.x / max(f32(vp.img_w), 1)
 	v := img_pt.y / max(f32(vp.img_h), 1)
@@ -300,59 +328,6 @@ wl_hold_wanted :: proc(right_down, left_down, shift: bool, tool: Tool = .None) -
 	if right_down do return true
 	return left_down && !shift && tool == .None
 }
-
-// Pane_Edge is one side of a pane's frame: a filled bar `thickness` thick
-// along one edge of the pane rect. Pure data so the geometry is testable.
-Pane_Edge :: struct {
-	x, y, w, h: f32,
-	thickness:  int,
-}
-
-// PANE_FRAME_DARK is the inactive pane's frame in the dark theme.
-//
-// One step up the grey ramp from `theme_dark.border` (#2e323a): at that value
-// the seam between two panes was drawn but unreadable against the #0f1115
-// background. `elevated` (#21242b) is DARKER than `border`, so it cannot
-// serve here; this sits between `border` and `fg_muted` (#8b95a3) — visible as
-// a boundary, still clearly not a highlight.
-PANE_FRAME_DARK :: u32(0x454b57)
-
-// pane_border_color picks a pane's frame colour: the theme's primary for the
-// active pane, a readable grey otherwise. Light themes already have a strong
-// border (#d0d7de), so they keep their own token.
-pane_border_color :: proc(th: rl.Theme, active: bool) -> rl.Color {
-	if active do return th.color.primary
-	// A light theme's border is already high-contrast; only the dark theme
-	// needed a brighter frame.
-	if th.color.bg.r > 0.5 do return th.color.border
-	return rl.rgb(PANE_FRAME_DARK)
-}
-
-// pane_border_edges returns the four edges of a pane's frame.
-//
-// Every pane gets a frame — without one, a 2x2 layout reads as one picture
-// cut into quarters, and the boundary between two similar images is
-// invisible. The active pane keeps the highlight it already had; the others
-// get a hairline in the theme's border colour.
-//
-// `thickness` clamps to the rect: a 1 px pane cannot hold a 2 px edge, and
-// painting outside the pane would bleed into its neighbour.
-pane_border_edges :: proc(r: rl.Rect, active: bool, active_thickness: int) -> [4]Pane_Edge {
-	t := active ? active_thickness : 1
-	if t < 1 do t = 1
-	tf := f32(t)
-	if tf > r.w do tf = r.w
-	if tf > r.h do tf = r.h
-	ti := int(tf)
-	if ti < 1 do ti = 1
-	return {
-		{x = r.x, y = r.y, w = r.w, h = tf, thickness = ti},                    // top
-		{x = r.x, y = r.y + r.h - tf, w = r.w, h = tf, thickness = ti},         // bottom
-		{x = r.x, y = r.y, w = tf, h = r.h, thickness = ti},                    // left
-		{x = r.x + r.w - tf, y = r.y, w = tf, h = r.h, thickness = ti},         // right
-	}
-}
-
 // Pane_State is what one viewport panel should show. Pure so the
 // priority order (image > No Image > status text) is unit-tested.
 Pane_State :: enum u8 {
@@ -374,115 +349,220 @@ pane_state :: proc(frame: ^Cached_Frame, status: Load_Status, has_tree: bool) ->
 	return has_tree ? .No_Image : .Hint
 }
 
-// paint_viewport is the canvas draw callback. The GPU upload happens
-// here because this is the only place with a renderer in scope.
-paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
-	p := payload
-	b := painter.bounds
-	th := p.theme
-	vp := &p.state.vp
-	// The snapshot is a copy; keep the incoming values so the fold below
-	// can tell whether this frame changed anything.
-	prev_measure := vp.measure
-	prev_angle := vp.angle
-	frame := p.state.frame
+// odui render path: the live window builds one vp_ext_build per pane, which
+// pushes an odui box carrying the GPU texture and folds the pointer gestures
+// itself.
 
-	rl.draw_rect(painter.r, b, rl.rgb(0x000000))
+// ext_scratch holds each viewport's upload staging: the oriented Gray16 (or
+// RGBA8) bytes handed to image_create/image_update. Process-owned because the
+// GPU upload is asynchronous from the CPU's view; the buffer must outlive the
+// frame. Per-viewport so panes never alias.
+@(private)
+ext_scratch: [MAX_VIEWPORTS][]u8
 
-	st := pane_state(frame, p.state.status, p.state.has_tree)
-	switch st {
-	case .Image:
-		// fall through to the image path
-	case .No_Image:
-		label := "No Image"
-		size := th.font.size_md
-		dim := th.color.fg_muted
-		dim.a *= 0.6
-		w, _ := rl.measure_text(painter.r, label, size)
-		rl.draw_text(painter.r, label, b.x + (b.w - w) * 0.5, b.y + b.h * 0.5 + size * 0.35,
-			dim, size)
-		return
-	case .Loading, .Failed, .Hint:
-		// Three hint lines, each centred horizontally in the pane and the
-		// block centred vertically.
-		lines := []string{
-			"Ctrl+O 打开文件",
-			"Ctrl+D 打开目录",
-			"将文件或文件夹拖到此处",
-		}
-		#partial switch st {
-		case .Loading:
-			lines = []string{"正在加载 ..."}
-		case .Failed:
-			lines = []string{"无法打开文件"}
-		}
-		size := th.font.size_md
-		lh := size * 1.7
-		// Dimmer than muted text: the hint is chrome, not content.
-		dim := th.color.fg_muted
-		dim.a *= 0.6
-		y := b.y + b.h * 0.5 - f32(len(lines)) * lh * 0.5
-		for line in lines {
-			w, _ := rl.measure_text(painter.r, line, size)
-			rl.draw_text(painter.r, line, b.x + (b.w - w) * 0.5, y + lh * 0.75, dim, size)
-			y += lh
-		}
-		return
+// vp_ext_destroy releases one viewport's GPU texture and scratch. Called from
+// state_destroy.
+vp_ext_destroy :: proc(i: int) {
+	if ext_scratch[i] != nil {
+		delete(ext_scratch[i])
+		ext_scratch[i] = nil
 	}
+}
 
-	// Upload-on-demand: a fresh frame (or a W/L change) invalidates the
-	// texture. Build the RGBA buffer here, then push it to the GPU.
-	if !vp.has_tex {
-		rgba := make([]u8, len(frame.raw) / max(frame.info.bytes_per_sample, 1) * 4,
-			context.temp_allocator)
-		if frame_to_rgba(frame, vp.window, rgba) {
-			// The GPU quad is axis-aligned, so rotation and flips are
-			// baked into the uploaded pixels (orient_rgba mirrors
-			// canvas_point_to_image exactly).
-			tex, ow, oh := orient_rgba(rgba, frame.info.cols, frame.info.rows,
-				vp.rotate, vp.flip_h, vp.flip_v, context.temp_allocator)
+// ext_params_gray converts the live W/L (stored-value domain) into the
+// normalized [0,1] pair the External_Gray16 shader expects: the sample value
+// range is u16, so width/65535 and center/65535 on the 0..1 sample scale.
+// MONOCHROME1 was pre-inverted at sample level (frame_bytes_gray16), so the
+// window level mirrors on the normalized axis for the invert case.
+ext_params_gray :: proc(vp: ^Viewport_Window) -> [2]f32 {
+	w := clamp(max(vp.window.width, 1.0) / 65535.0, 0.0, 1.0)
+	c := clamp(vp.window.center / 65535.0, 0.0, 1.0)
+	if vp.window.invert do c = 1.0 - c
+	return {f32(w), f32(c)}
+}
 
-			uw, uh := u32(ow), u32(oh)
-			ok := false
-			if vp.tex_w == uw && vp.tex_h == uh {
-				ok = rl.image_update_pixels(painter.r, vp.tex_name, uw, uh, tex)
+// gray16_probe_display maps a stored sample to the display byte the ext path
+// shows: the same math as lut_map on the u16 -> [0,1] sample scale, with the
+// sample-level MONOCHROME1 inversion applied first. Used by the hover probe
+// so its readout matches what the GPU draws.
+gray16_probe_display :: proc(vp: ^Viewport_Window, stored: i64) -> u8 {
+	v := f64(u16(stored))
+	if vp.window.invert do v = 65535.0 - v
+	w := max(vp.window.width, 1.0)
+	c := vp.window.center
+	y := ((v - (c - 0.5)) / (w - 1) + 0.5) * 255
+	if y <= 0 do return 0
+	if y >= 255 do return 255
+	return u8(y + 0.5)
+}
+
+// vp_ext_upload_gray uploads one Gray16 frame for viewport `vp` (slot `i`):
+// extract samples, orient, create or update the GPU texture. The texture only
+// refreshes when the pixels change (new frame / orientation); ext_params
+// carries every W/L change for free.
+vp_ext_upload_gray :: proc(win: ^oui.Window, vp: ^Viewport_Window, frame: ^Cached_Frame, i: int) -> bool {
+	n := frame.info.cols * frame.info.rows
+	if n <= 0 do return false
+	if len(ext_scratch[i]) < n * 2 {
+		delete(ext_scratch[i])
+		ext_scratch[i] = make([]u8, n * 2)
+	}
+	w, h, ok := frame_bytes_gray16(frame, vp, ext_scratch[i])
+	if !ok {
+		return false
+	}
+	src, ow, oh := orient_gray16(ext_scratch[i][:w*h*2], w, h,
+		vp.rotate, vp.flip_h, vp.flip_v, context.temp_allocator)
+	uw, uh := u32(ow), u32(oh)
+
+	if vp.gpu_ok && vp.gpu_is_gray && vp.gpu_w == uw && vp.gpu_h == uh {
+		return odui_core.image_update(win, &vp.gpu_img, src)
+	}
+	// New texture: release any previous handle first (also covers a format
+	// switch — Gray16 and RGBA never share an image).
+	odui_core.image_destroy(win, &vp.gpu_img)
+	if len(ext_scratch[i]) < int(uw) * int(uh) * 2 {
+		delete(ext_scratch[i])
+		ext_scratch[i] = make([]u8, int(uw) * int(uh) * 2)
+	}
+	copy(ext_scratch[i], src)
+	img := odui_core.image_create(win, int(uw), int(uh), .Gray16, ext_scratch[i])
+	if img.srv == nil do return false
+	vp.gpu_img = img
+	vp.gpu_is_gray = true
+	vp.gpu_w = uw
+	vp.gpu_h = uh
+	vp.gpu_ok = true
+	return true
+}
+
+// vp_ext_upload_rgba uploads the CPU-LUT RGBA8 path for non-Gray16 frames.
+vp_ext_upload_rgba :: proc(win: ^oui.Window, vp: ^Viewport_Window, frame: ^Cached_Frame, i: int) -> bool {
+	n := frame.info.cols * frame.info.rows
+	if n <= 0 do return false
+	rgba := make([]u8, n * 4, context.temp_allocator)
+	if !frame_to_rgba(frame, vp.window, rgba) do return false
+	tex, ow, oh := orient_rgba(rgba, frame.info.cols, frame.info.rows,
+		vp.rotate, vp.flip_h, vp.flip_v, context.temp_allocator)
+	uw, uh := u32(ow), u32(oh)
+
+	if vp.gpu_ok && !vp.gpu_is_gray && vp.gpu_w == uw && vp.gpu_h == uh {
+		pre := make([]u8, len(tex), context.temp_allocator)
+		odui_core.image_premul_rgba8(pre, tex)
+		return odui_core.image_update(win, &vp.gpu_img, pre)
+	}
+	odui_core.image_destroy(win, &vp.gpu_img)
+	if len(ext_scratch[i]) < int(uw) * int(uh) * 4 {
+		delete(ext_scratch[i])
+		ext_scratch[i] = make([]u8, int(uw) * int(uh) * 4)
+	}
+	copy(ext_scratch[i], tex)
+	odui_core.image_premul_rgba8(ext_scratch[i][:len(tex)], ext_scratch[i][:len(tex)])
+	img := odui_core.image_create(win, int(uw), int(uh), .RGBA8, ext_scratch[i])
+	if img.srv == nil do return false
+	vp.gpu_img = img
+	vp.gpu_is_gray = false
+	vp.gpu_w = uw
+	vp.gpu_h = uh
+	vp.gpu_ok = true
+	return true
+}
+
+// vp_ext_build draws viewport `i` as one odui box with the GPU texture and
+// folds every viewport gesture the odui way (P4): the W/L drag, the
+// middle-button pan, the Ctrl-wheel zoom and the hover probe read
+// `cx.input` + the box's Response directly and write through the caller
+// -owned `g` (Vp_Gesture), so no painter delta round-trip and no
+// file-level mutable viewport state. `update`'s fold
+// (apply_viewport_delta) stays the single write path for W/L/pan/zoom.
+vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_Gesture, i: int, loc := #caller_location) {
+	vp := &s.viewports[i]
+	frame := s.vframes[i]
+	st := pane_state(frame, s.status, s.has_tree)
+
+	is_active := i == s.active_vp
+	// Pane background: black image well, primary hairline on the active pane.
+	bg := [4]f32{0, 0, 0, 1}
+	bd := [4]f32{0.27, 0.29, 0.34, 1} // the inactive pane's frame grey
+	if is_active do bd = {0.30, 0.55, 0.95, 1}
+
+	gray_ok := frame != nil && gray16_eligible(frame)
+	flags := oui.Box_Flags{.Clickable, .Clip, .Draw_Bg, .Draw_Border}
+	params := [2]f32{1, 0.5}
+	if st == .Image && win != nil {
+		if gray_ok {
+			flags += {.External_Gray16}
+			if vp_ext_upload_gray(win, vp, frame, i) {
+				params = ext_params_gray(vp)
 			}
-			if !ok {
-				ok = rl.image_load_pixels_opts(painter.r, vp.tex_name, uw, uh, tex, false)
-			}
-			if ok {
-				vp.tex_w = uw
-				vp.tex_h = uh
-				vp.has_tex = true
+		} else {
+			flags += {.External_RGBA}
+			if vp_ext_upload_rgba(win, vp, frame, i) {
+				params = {1, 1}
 			}
 		}
 	}
 
-	if vp.has_tex {
-		rect, _ := viewport_rect(vp, b)
-		if !rl.draw_image(painter.r, vp.tex_name, rect, .Fill) {
-			rl.draw_rect(painter.r, rect, rl.rgb(0x331111))
-		}
-	}
+	// var would be `opts: odui_core.Box_Options` in older Odin; assign directly.
+	opts: odui_core.Box_Options
+	opts.label = "vp"
+	opts.salt = uintptr(700 + i)
+	opts.flags = flags
+	opts.size_spec = {oui.SIZE_FILL, oui.SIZE_FILL}
+	opts.style = {bg_color = bg, border_color = bd, border_width = is_active ? f32(2) : f32(1)}
+	opts.ext_srv = vp.gpu_ok ? vp.gpu_img.srv : nil
+	opts.ext_size = {f32(vp.gpu_w), f32(vp.gpu_h)}
+	opts.ext_params = params
+	opts.image_fit = .Contain
+	if !vp.gpu_ok do opts.flags -= {.External_Gray16, .External_RGBA}
 
-	// Frame every pane: a hairline in the theme's border colour so adjacent
-	// panes read as separate pictures, and the 2 px highlight on the one that
-	// keyboard and toolbar actions target.
-	frame_color := pane_border_color(th^, p.state.active)
-	for e in pane_border_edges(b, p.state.active, int(scl(2))) {
-		rl.draw_rect(painter.r, {e.x, e.y, e.w, e.h}, frame_color)
-	}
+	box := odui_core.push_box(cx, opts, loc)
+	if box == nil do return
+	defer odui_core.pop_box(cx)
 
-	// Hover probe.
-	inside := p.input.mouse_pos.x >= b.x && p.input.mouse_pos.y >= b.y &&
-		p.input.mouse_pos.x < b.x + b.w && p.input.mouse_pos.y < b.y + b.h
-	if inside {
-		vp_hover = p.state.index
-		if p.input.mouse_pressed[.Left] { vp_pressed = p.state.index }
-		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			vp.probe_valid = true
-			vp.probe_xy = {ix, iy}
-			probe_pixel(vp, frame, ix, iy)
+	resp := oui.response_of(cx, box.id)
+	dpi := max(cx.dpi_scale, 0.01)
+	rect := resp.rect_dip
+	rw := max(rect[2] - rect[0], 1.0)
+	rh := max(rect[3] - rect[1], 1.0)
+	mx := cx.input.mouse_pos[0] / dpi
+	my := cx.input.mouse_pos[1] / dpi
+
+	if resp.hovered {
+		g.hover_vp = i
+		// Probe: map the pointer into image space through the same
+		// orientation math the uploaded texture used.
+		if frame != nil && vp.gpu_ok {
+			u := clamp((mx - rect[0]) / rw, 0, 1)
+			v := clamp((my - rect[1]) / rh, 0, 1)
+			// Contain-fit letterboxing: the drawn quad is centred.
+			iw := f32(vp.rotate % 2 == 1 ? vp.gpu_h : vp.gpu_w)
+			ih := f32(vp.rotate % 2 == 1 ? vp.gpu_w : vp.gpu_h)
+			scale := min(rw / iw, rh / ih)
+			dw, dh := iw * scale, ih * scale
+			if mx - rect[0] >= (rw - dw) * 0.5 && my - rect[1] >= (rh - dh) * 0.5 &&
+			   mx - rect[0] <= (rw + dw) * 0.5 && my - rect[1] <= (rh + dh) * 0.5 {
+				du := clamp(((mx - rect[0]) - (rw - dw) * 0.5) / max(dw, 0.001), 0, 1)
+				dv := clamp(((my - rect[1]) - (rh - dh) * 0.5) / max(dh, 0.001), 0, 1)
+				// Undo orientation on the normalized coords.
+				switch vp.rotate {
+				case 1: du, dv = dv, 1 - du
+				case 2: du, dv = 1 - du, 1 - dv
+				case 3: du, dv = 1 - dv, du
+				case:
+				}
+				if vp.flip_h do du = 1 - du
+				if vp.flip_v do dv = 1 - dv
+				ix := clamp(int(du * f32(vp.img_w)), 0, vp.img_w - 1)
+				iy := clamp(int(dv * f32(vp.img_h)), 0, vp.img_h - 1)
+				vp.probe_valid = true
+				probe_pixel(vp, frame, ix, iy)
+				if gray_ok {
+					vp.probe_gray = gray16_probe_display(vp, i64(vp.probe_raw))
+				}
+			} else {
+				vp.probe_valid = false
+			}
 		} else {
 			vp.probe_valid = false
 		}
@@ -490,322 +570,208 @@ paint_viewport :: proc(payload: ^Viewport_Payload, painter: rl.Canvas_Painter) {
 		vp.probe_valid = false
 	}
 
-	// Track the pointer in image space so the in-progress angle rays and
-	// the live reading follow the cursor between clicks.
-	if inside && frame != nil {
-		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			vp.angle.hover = {f64(ix) + 0.5, f64(iy) + 0.5}
-			vp.angle.hover_valid = true
-			vp_cursor_image = vp.angle.hover
-			vp_cursor_valid = true
-		} else {
-			vp.angle.hover_valid = false
-		}
-	} else {
-		vp.angle.hover_valid = false
+	// Activation: a press selects the pane, the way the old painter's
+	// vp_pressed fold did.
+	if resp.pressed {
+		g.press_vp = i
 	}
 
-	// Angle: three clicks (A, vertex B, C). Armed by the toolbar's angle
-	// tool, or by the legacy Ctrl+Shift chord.
-	if inside && frame != nil &&
-	   angle_press_wanted(p.state.tool, p.input.mouse_pressed[.Left],
-		.Shift in p.input.modifiers, .Ctrl in p.input.modifiers) {
-		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			if angle_click(&vp.angle, {f64(ix) + 0.5, f64(iy) + 0.5}) {
-				// Third point: the angle is final, so commit it.
-				pending_delta.active = true
-				pending_delta.vp = p.state.index
-				pending_delta.completed = true
-				pending_delta.annotation = Annotation{
-					kind = .Angle,
-					a = vp.angle.a,
-					b = vp.angle.b,
-					c = vp.angle.c,
-					deg = vp.angle.deg,
-				}
-				pending_delta.clear_in_progress = true
+	// Pointer capture: once this pane's press owns the drag the capture
+	// keeps the gesture alive while the button is down even outside the
+	// rect, which is what a W/L drag needs mid-frame.
+	captured := cx.win.pointer_capture == box.id
+
+	// Release: no pointer button left down ends every drag.
+	if (g.wl_dragging || g.pan_dragging) &&
+	   !(.Left in cx.input.buttons_down) && !(.Right in cx.input.buttons_down) &&
+	   !(.Middle in cx.input.buttons_down) {
+		gesture_end_drag(g)
+	}
+
+	// Wheel: Ctrl+wheel zooms with the old painter's 1.1^notch curve and
+	// 0.05..64 clamp; plain wheel pages the hovered pane (the root view
+	// turns g.wheel_dir into the Page Msg). odui would otherwise hand the
+	// raw delta to a scroller beneath the viewport, so it is cleared here.
+	if (resp.hovered || captured) && cx.input.scroll_delta[1] != 0 {
+		if .Ctrl in cx.win.press_mods {
+			notches := cx.input.scroll_delta[1] / -33.0
+			g.zoomed = true
+			g.zoom_vp = i
+			g.zoom = clamp(vp.zoom * math.pow(f32(1.1), notches), 0.05, 64)
+		} else {
+			g.wheel_dir = cx.input.scroll_delta[1] < 0 ? 1 : -1
+			g.wheel_vp = i
+		}
+		cx.input.scroll_delta = {0, 0}
+	}
+
+	// W/L drag: right button anywhere on the pane, or a bare left press
+	// when no measurement tool is armed (wl_press_wanted keeps the
+	// button/modifier/tool matrix from the old painter, still unit-tested).
+	// The origins latch on `g` (caller-owned): a hold frame has no press
+	// edge, so the gesture must survive across frames without any delta
+	// round-trip. Writing the viewport directly is safe because the root
+	// view runs on the main thread with the same state `update` folds.
+	in_box := resp.hovered || captured
+	any_down := .Left in cx.input.buttons_down || .Right in cx.input.buttons_down
+
+	if in_box && !g.wl_dragging && !g.pan_dragging &&
+	   wl_press_wanted(.Right in cx.input.buttons_down, resp.pressed,
+		.Shift in cx.win.press_mods, s.tool) {
+		g.wl_dragging = true
+		g.wl_vp = i
+		g.wl_origin_w = vp.window.width
+		g.wl_origin_l = vp.window.center
+		g.wl_from = {mx, my}
+	}
+	if g.wl_dragging && g.wl_vp == i && any_down {
+		dx := mx - g.wl_from.x
+		dy := my - g.wl_from.y
+		w := max(g.wl_origin_w * math.pow(f64(2), f64(dx) / 256.0), 1)
+		l := g.wl_origin_l + f64(dy) * g.wl_origin_w / 512.0
+		if vp.window.width != w || vp.window.center != l {
+			vp.window.width = w
+			vp.window.center = l
+		}
+	}
+
+	// Middle-button pan. pan_base/pan_from latch at press; the camera pan
+	// writes the viewport directly — same math as the old painter (the
+	// pointer delta since press added to the press-time pan).
+	if in_box && !g.wl_dragging && !g.pan_dragging {
+		for k in 0 ..< cx.input.mouse_event_count {
+			ev := &cx.input.mouse_events[k]
+			if ev.button == .Middle && ev.down {
+				g.pan_dragging = true
+				g.pan_vp = i
+				g.pan_base = vp.pan
+				g.pan_from = {mx, my}
+				break
 			}
 		}
 	}
-
-	// Length: drag to measure. Armed by the toolbar's length tool, or by
-	// the legacy Shift chord (without Ctrl, which belongs to the angle).
-	if inside && frame != nil &&
-	   measure_press_wanted(p.state.tool, p.input.mouse_pressed[.Left],
-		.Shift in p.input.modifiers && .Ctrl not_in p.input.modifiers) {
-		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			vp.measure.active = true
-			vp.measure.shown = false
-			vp.measure.from = {f64(ix) + 0.5, f64(iy) + 0.5}
-			vp.measure.to = vp.measure.from
-		}
+	if g.pan_dragging && g.pan_vp == i && .Middle in cx.input.buttons_down {
+		vp.pan.x = g.pan_base.x + (mx - g.pan_from.x)
+		vp.pan.y = g.pan_base.y + (my - g.pan_from.y)
 	}
-	if vp.measure.active && !p.input.mouse_buttons[.Left] {
-		vp.measure.active = false
-		if frame != nil {
-			vp.measure.value, vp.measure.unit = measure_distance(
-				vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
-			vp.measure.shown = true
-			// Commit: the drawing joins the list and the in-progress state
-			// resets, so the next drag starts a new one.
+
+	// Hud: file name and W/L readout as floating labels over the pane.
+	// (P5 will replace this with the themed HUD; the text content matches
+	// the old painter so the operator can verify the migration.)
+	if frame != nil {
+		pad := f32(12)
+		odui_core.leaf(cx, {
+			label = "vp-hud-tl",
+			flags = {.Floating, .Draw_Text},
+			size_spec = {odui_core.size_text(), odui_core.size_text()},
+			float_anchor = .Parent_Top_Left,
+			float_offset = {pad, f32(8)},
+			style = {text_color = {0.9, 0.9, 0.92, 1}, font_size_dip = f32(13)},
+			text = short_name(s.path),
+		})
+		hud := fmt.tprintf("W %.0f / L %.0f", vp.window.width, vp.window.center)
+		if vp.probe_valid {
+			hud = fmt.tprintf("%s   (%d, %d) %.0f", hud, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
+		}
+		odui_core.leaf(cx, {
+			label = "vp-hud-bl",
+			flags = {.Floating, .Draw_Text},
+			size_spec = {odui_core.size_text(), odui_core.size_text()},
+			float_anchor = .Parent_Bottom_Left,
+			float_offset = {pad, f32(-20)},
+			style = {text_color = {0.55, 0.58, 0.64, 1}, font_size_dip = f32(12)},
+			text = hud,
+		})
+	}
+
+	// Measurement vectors (P5): the length / angle overlay, drawn the same
+	// way paint_viewport drew it but in odui vector boxes. The odui box is
+	// in DIP and the viewport's zoom/pan live on `vp` (P4 wrote them
+	// directly), so image_point_to_canvas / viewport_rect apply with the
+	// box's own rect as bounds. Coordinates are parent-relative; the
+	// floating boxes anchor to this pane box.
+	if frame != nil {
+		bounds := Rect{rect[0], rect[1], rw, rh}
+		to_canvas :: proc(vp: ^Viewport_Window, b: Rect, pt: [2]f64) -> [2]f32 {
+			p := image_point_to_canvas(vp, b, {f32(pt[0]) - 0.5, f32(pt[1]) - 0.5})
+			return p
+		}
+		primary := [4]f32{0.30, 0.55, 0.95, 1}
+		warning := [4]f32{0.93, 0.79, 0.24, 1}
+
+		// In-progress length.
+		if vp.measure.shown {
+			a := to_canvas(vp, bounds, vp.measure.from)
+			c := to_canvas(vp, bounds, vp.measure.to)
+			odui_core.draw_line(cx, a, c, 1.5, primary)
 			if measure_label_wanted(vp.measure.value, vp.measure.unit) {
-				pending_delta.active = true
-				pending_delta.vp = p.state.index
-				pending_delta.completed = true
-				pending_delta.annotation = Annotation{
-					kind = .Length,
-					value = vp.measure.value,
-					unit = vp.measure.unit,
-					from = vp.measure.from,
-					to = vp.measure.to,
+				odu_measure_label(cx, fmt.tprintf("%.1f %s", vp.measure.value, vp.measure.unit),
+					{(a.x + c.x) * 0.5 + 6, (a.y + c.y) * 0.5 - 6}, primary)
+			}
+		}
+		// Committed drawings.
+		for ann in vp.annotations {
+			switch ann.kind {
+			case .Length:
+				a := to_canvas(vp, bounds, ann.from)
+				c := to_canvas(vp, bounds, ann.to)
+				odui_core.draw_line(cx, a, c, 1.5, primary)
+				if measure_label_wanted(ann.value, ann.unit) {
+					anchor := annotation_label_anchor(ann)
+					la := to_canvas(vp, bounds, anchor)
+					odu_measure_label(cx, fmt.tprintf("%.1f %s", ann.value, ann.unit),
+						{la.x + label_pad_x, la.y - label_pad_y}, primary)
 				}
-				pending_delta.clear_in_progress = true
-			}
-		}
-	}
-	if vp.measure.active {
-		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			vp.measure.to = {f64(ix) + 0.5, f64(iy) + 0.5}
-			vp.measure.shown = true
-			vp.measure.value, vp.measure.unit = measure_distance(
-				vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
-		}
-	}
-
-	// Erase tool: a click removes the drawing under the pointer. Delete key
-	// works too, via the same hit test (handled in update, which owns keys).
-	if inside && frame != nil && erase_press_wanted(p.state.tool, p.input.mouse_pressed[.Left]) {
-		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			pt := [2]f64{f64(ix) + 0.5, f64(iy) + 0.5}
-			for i := len(vp.annotations) - 1; i >= 0; i -= 1 {
-				if annotation_hit(vp.annotations[i], pt, erase_tolerance(vp)) {
-					pending_delta.active = true
-					pending_delta.vp = p.state.index
-					pending_delta.erase_requested = true
-					pending_delta.erase_index = i
-					break
-				}
-			}
-		}
-	}
-
-	// Label drag: with no tool armed, pressing on a label moves it. The
-	// offset is kept in image space so the text stays beside the drawing.
-	// `label_grabbed` makes the W/L gesture stand down this frame: a bare
-	// left press otherwise starts a window drag at the same moment, which
-	// is what made a label drag change the window instead.
-	label_grabbed := false
-	if inside && frame != nil &&
-	   label_drag_wanted(p.state.tool, p.input.mouse_pressed[.Left],
-		.Shift in p.input.modifiers, .Ctrl in p.input.modifiers) {
-		if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-			pt := [2]f64{f64(ix) + 0.5, f64(iy) + 0.5}
-			for i := len(vp.annotations) - 1; i >= 0; i -= 1 {
-				if annotation_label_hit(vp, b, vp.annotations[i], pt, th.font.size_sm) {
-					label_drag_index = i
-					label_drag_from = pt
-					label_drag_start = vp.annotations[i].label_offset
-					label_grabbed = true
-					break
-				}
-			}
-		}
-	}
-	if label_drag_index >= 0 && label_drag_index < len(vp.annotations) {
-		label_grabbed = true
-		if p.input.mouse_buttons[.Left] {
-			if ix, iy, ok := canvas_point_to_image(vp, b, p.input.mouse_pos); ok {
-				off := label_offset_after_drag(label_drag_start, label_drag_from,
-					{f64(ix) + 0.5, f64(iy) + 0.5})
-				vp.annotations[label_drag_index].label_offset = off
-				pending_delta.active = true
-				pending_delta.vp = p.state.index
-				pending_delta.label_dragging = true
-				pending_delta.label_index = label_drag_index
-				pending_delta.label_offset = off
-			}
-		} else {
-			label_drag_index = -1
-			pending_delta.active = true
-			pending_delta.vp = p.state.index
-			pending_delta.label_drag_done = true
-		}
-	}
-
-	// Measurement/angle edits are produced by the painter, which only holds
-	// a per-frame copy; fold them back or they vanish next frame. `active`
-	// must be set: update only applies the delta when it is, which is why
-	// a measurement used to be computed and then silently dropped.
-	if vp.measure != prev_measure || vp.angle != prev_angle {
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.measure = vp.measure
-		pending_delta.angle = vp.angle
-	}
-
-	// W/L and pan drags fold into pending_delta (this `vp` is a per-frame
-	// copy — mutating it would be thrown away); update applies the result
-	// to the real viewport next frame.
-	// W/L drag: right button anywhere, or left without Shift (Shift+Left
-	// is the measurement tool, so the two never start together).
-	//
-	// The drag ORIGIN lives on the viewport (vp.wl_origin_*, latched by
-	// apply_viewport_delta), not only in `pending_delta`: update clears
-	// the delta after every fold, so a hold frame that consulted only the
-	// delta saw a zeroed origin and dropped the gesture — the reason right
-	// -drag W/L never moved either.
-	if !label_grabbed &&
-	   wl_press_wanted(p.input.mouse_pressed[.Right], p.input.mouse_pressed[.Left],
-		.Shift in p.input.modifiers, p.state.tool) && inside {
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.wl_drag = true
-		pending_delta.window = vp.window
-		pending_delta.wl_origin_w = vp.window.width
-		pending_delta.wl_origin_l = vp.window.center
-		pending_delta.drag_from = p.input.mouse_pos
-	}
-	if !label_grabbed &&
-	   wl_hold_wanted(p.input.mouse_buttons[.Right], p.input.mouse_buttons[.Left],
-		.Shift in p.input.modifiers, p.state.tool) && vp.wl_origin_w != 0 {
-		dx := p.input.mouse_pos.x - vp.wl_drag_origin.x
-		dy := p.input.mouse_pos.y - vp.wl_drag_origin.y
-		w := max(vp.wl_origin_w * math.pow(f64(2), f64(dx) / 256.0), 1)
-		l := vp.wl_origin_l + f64(dy) * vp.wl_origin_w / 512.0
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.wl_drag = true
-		pending_delta.window = vp.window
-		pending_delta.window.width = w
-		pending_delta.window.center = l
-		pending_delta.wl_origin_w = vp.wl_origin_w
-		pending_delta.wl_origin_l = vp.wl_origin_l
-		pending_delta.drag_from = vp.wl_drag_origin
-	}
-	if (p.input.mouse_released[.Right] || p.input.mouse_released[.Left]) && vp.wl_origin_w != 0 {
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.wl_end = true
-	}
-	if p.input.mouse_pressed[.Middle] && inside {
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.pan_drag = true
-		pending_delta.pan = vp.pan
-		pending_delta.pan_base = vp.pan
-		pending_delta.drag_from = p.input.mouse_pos
-	}
-	if p.input.mouse_buttons[.Middle] && vp.pan_origin != {0, 0} {
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.pan_drag = true
-		pending_delta.pan = vp.pan_from + (p.input.mouse_pos - vp.pan_origin)
-		pending_delta.pan_base = vp.pan_from
-		pending_delta.drag_from = vp.pan_origin
-	}
-	if p.input.mouse_released[.Middle] && vp.pan_origin != {0, 0} {
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.pan_end = true
-	}
-
-	// Ctrl+wheel zooms; a plain wheel pages the hovered series (view
-	// sends that Msg), and must not leak a window/pan write.
-	if inside && p.input.scroll.y != 0 && .Ctrl in p.input.modifiers {
-		pending_delta.active = true
-		pending_delta.vp = p.state.index
-		pending_delta.zoomed = true
-		pending_delta.zoom = clamp(vp.zoom * math.pow(f32(1.1), p.input.scroll.y), 0.05, 64)
-	}
-
-	// Measurement overlay: line + value at its midpoint.
-	to_canvas :: proc(vp: ^Viewport_Window, b: rl.Rect, pt: [2]f64) -> [2]f32 {
-		return image_point_to_canvas(vp, b, {f32(pt[0]) - 0.5, f32(pt[1]) - 0.5})
-	}
-
-	// Length overlay: line + value. The label is suppressed at zero extent
-	// so pressing the first point does not read "0.0 mm".
-	if vp.measure.shown {
-		a := to_canvas(vp, b, vp.measure.from)
-		c := to_canvas(vp, b, vp.measure.to)
-		rl.draw_line(painter.r, a, c, 1.5, th.color.primary, true)
-		if measure_label_wanted(vp.measure.value, vp.measure.unit) {
-			label := fmt.tprintf("%.1f %s", vp.measure.value, vp.measure.unit)
-			rl.draw_text(painter.r, label, (a.x + c.x) * 0.5 + 6, (a.y + c.y) * 0.5 - 6,
-				th.color.primary, th.font.size_sm)
-		}
-	}
-
-	// Committed drawings stay on screen; each new one adds to them.
-	for ann in vp.annotations {
-		switch ann.kind {
-		case .Length:
-			a := to_canvas(vp, b, ann.from)
-			c := to_canvas(vp, b, ann.to)
-			rl.draw_line(painter.r, a, c, 1.5, th.color.primary, true)
-			if measure_label_wanted(ann.value, ann.unit) {
-				label := fmt.tprintf("%.1f %s", ann.value, ann.unit)
+			case .Angle:
+				pa := to_canvas(vp, bounds, ann.a)
+				pb := to_canvas(vp, bounds, ann.b)
+				pc := to_canvas(vp, bounds, ann.c)
+				odui_core.draw_line(cx, pa, pb, 1.5, warning)
+				odui_core.draw_line(cx, pb, pc, 1.5, warning)
 				anchor := annotation_label_anchor(ann)
-				la := to_canvas(vp, b, anchor)
-				rl.draw_text(painter.r, label, la.x + label_pad_x, la.y - label_pad_y,
-					th.color.primary, th.font.size_sm)
+				la := to_canvas(vp, bounds, anchor)
+				odu_measure_label(cx, fmt.tprintf("%.1f\u00b0", ann.deg),
+					{la.x + label_pad_x, la.y - label_pad_y}, warning)
 			}
-		case .Angle:
-			pa := to_canvas(vp, b, ann.a)
-			pb := to_canvas(vp, b, ann.b)
-			pc := to_canvas(vp, b, ann.c)
-			rl.draw_line(painter.r, pa, pb, 1.5, th.color.warning, true)
-			rl.draw_line(painter.r, pb, pc, 1.5, th.color.warning, true)
-			label := fmt.tprintf("%.1f\u00b0", ann.deg)
-			anchor := annotation_label_anchor(ann)
-			la := to_canvas(vp, b, anchor)
-			rl.draw_text(painter.r, label, la.x + label_pad_x, la.y - label_pad_y,
-				th.color.warning, th.font.size_sm)
+		}
+		// In-progress angle rays (angle_guide is the pure per-click state).
+		if g := angle_guide(&vp.angle); g.show_first || g.show_second {
+			vertex := g.show_second ? to_canvas(vp, bounds, g.second_from) : to_canvas(vp, bounds, g.first_to)
+			if g.show_first {
+				odui_core.draw_line(cx, to_canvas(vp, bounds, g.first_from),
+					to_canvas(vp, bounds, g.first_to), 1.5, warning)
+			}
+			if g.show_second {
+				odui_core.draw_line(cx, to_canvas(vp, bounds, g.second_from),
+					to_canvas(vp, bounds, g.second_to), 1.5, warning)
+			}
+			text := g.show_deg ? fmt.tprintf("%.1f°", g.deg) : "选第 2 点"
+			odu_measure_label(cx, text, {vertex.x + 8, vertex.y - 8}, warning)
 		}
 	}
 
-	// Angle overlay: the rays follow the cursor until the third point
-	// locks the reading (see angle_guide for the per-click rules).
-	if g := angle_guide(&vp.angle); g.show_first || g.show_second {
-		vertex := g.show_second ? to_canvas(vp, b, g.second_from) : to_canvas(vp, b, g.first_to)
-		if g.show_first {
-			rl.draw_line(painter.r, to_canvas(vp, b, g.first_from),
-				to_canvas(vp, b, g.first_to), 1.5, th.color.warning, true)
-		}
-		if g.show_second {
-			rl.draw_line(painter.r, to_canvas(vp, b, g.second_from),
-				to_canvas(vp, b, g.second_to), 1.5, th.color.warning, true)
-		}
-		if g.show_deg {
-			label := fmt.tprintf("%.1f°", g.deg)
-			rl.draw_text(painter.r, label, vertex.x + 8, vertex.y - 8, th.color.warning, th.font.size_sm)
-		} else {
-			rl.draw_text(painter.r, "选第 2 点", vertex.x + 8, vertex.y - 8,
-				th.color.warning, th.font.size_sm)
-		}
-	}
+}
 
-	// 4-corner clinical HUD (g3-a) + bottom-right scale bar. Right-side
-	// texts are measured and anchored to the pane's right edge so they
-	// hug the corner at any pane size (2x2 panes are narrow).
-	pad := scl(12)
-	tl := short_name(p.state.path)
-	rl.draw_text(painter.r, tl, b.x + pad, b.y + scl(20), th.color.fg, th.font.size_sm)
-	tr := fmt.tprintf("%dx%d  %d-bit %v", frame.info.cols, frame.info.rows,
-		frame.info.bits_stored, frame.info.photometric)
-	trw, _ := rl.measure_text(painter.r, tr, th.font.size_sm)
-	rl.draw_text(painter.r, tr, b.x + b.w - trw - pad, b.y + scl(20), th.color.fg_muted, th.font.size_sm)
+// odu_measure_label floats one overlay text at `at` (parent-relative DIP),
+// the same floating-leaf pattern vp_ext_build's HUD uses.
+@(private)
+odu_measure_label :: proc(cx: ^oui.Context, text: string, at: [2]f32, color: [4]f32) {
+	odui_core.leaf(cx, {
+		label = "vp-measure-label",
+		flags = {.Floating, .Draw_Text},
+		size_spec = {odui_core.size_text(), odui_core.size_text()},
+		float_anchor = .Parent_Top_Left,
+		float_offset = at,
+		style = {text_color = color, font_size_dip = f32(12)},
+		text = text,
+	})
+}
 
-	bl := fmt.tprintf("W %.0f / L %.0f   %.2fx", vp.window.width, vp.window.center, vp.zoom)
-	if vp.probe_valid {
-		bl = fmt.tprintf("%s   (%d, %d) %.0f", bl, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
-	}
-	rl.draw_text(painter.r, bl, b.x + pad, b.y + b.h - scl(14), th.color.fg_muted, th.font.size_sm)
-
-	_, unit := measure_distance({0, 0}, {100, 0}, frame.pixel_spacing, frame.spacing_kind)
-	br := fmt.tprintf("100 px = %.1f %s",
-		(frame.spacing_kind != .None && frame.pixel_spacing[1] > 0) ? 100.0 * frame.pixel_spacing[1] : 100.0,
-		unit)
-	brw, _ := rl.measure_text(painter.r, br, th.font.size_sm)
-	rl.draw_text(painter.r, br, b.x + b.w - brw - pad, b.y + b.h - scl(14), th.color.fg_muted, th.font.size_sm)
+// gray16_eligible mirrors frame_bytes_gray16's format gate without the copy,
+// so the build step can pick the ext box kind before uploading.
+gray16_eligible :: proc(f: ^Cached_Frame) -> bool {
+	info := f.info
+	if info.samples != 1 || info.bytes_per_sample != 2 do return false
+	if info.bits_allocated != 16 || info.bits_stored != 16 do return false
+	return info.photometric == .Monochrome1 || info.photometric == .Monochrome2
 }

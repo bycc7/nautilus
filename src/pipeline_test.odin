@@ -8,7 +8,7 @@ import "core:os"
 import "core:sync"
 import "core:testing"
 import d "../vendor/dicom"
-import rl "../vendor/skald"
+
 @(test)
 lut_matches_render_gray8 :: proc(t: ^testing.T) {
 	// 16-bit signed, 12 bits stored, rescale on, MONOCHROME1 invert,
@@ -135,14 +135,14 @@ inspector_tab_switch_updates_active_tab :: proc(t: ^testing.T) {
 	s.inspector.open = true
 	s.inspector.active_tab = .Tags
 
-	s2, _ := update(s, Msg{kind = .Set_Inspector_Tab, row = int(Inspector_Tab.Diagnostics)})
+	s2 := update(s, Msg{kind = .Set_Inspector_Tab, row = int(Inspector_Tab.Diagnostics)})
 	testing.expect_value(t, s2.inspector.active_tab, Inspector_Tab.Diagnostics)
 
-	s3, _ := update(s2, Msg{kind = .Set_Inspector_Tab, row = int(Inspector_Tab.Tags)})
+	s3 := update(s2, Msg{kind = .Set_Inspector_Tab, row = int(Inspector_Tab.Tags)})
 	testing.expect_value(t, s3.inspector.active_tab, Inspector_Tab.Tags)
 
 	// Out-of-range must not clobber the active tab.
-	s4, _ := update(s3, Msg{kind = .Set_Inspector_Tab, row = 99})
+	s4 := update(s3, Msg{kind = .Set_Inspector_Tab, row = 99})
 	testing.expect_value(t, s4.inspector.active_tab, Inspector_Tab.Tags)
 }
 
@@ -172,7 +172,7 @@ orient_rgba_agrees_with_pointer_mapping :: proc(t: ^testing.T) {
 
 				vp := Viewport_Window{img_w = w, img_h = h, rotate = rotate, flip_h = fh, flip_v = fv, zoom = 1}
 				// Exact-aspect bounds: the contain fit is the identity.
-				bounds := rl.Rect{x = 0, y = 0, w = f32(ow) * 10, h = f32(oh) * 10}
+				bounds := Rect{x = 0, y = 0, w = f32(ow) * 10, h = f32(oh) * 10}
 				for dy in 0 ..< oh {
 					for dx in 0 ..< ow {
 						pt := [2]f32{(f32(dx) + 0.5) * 10, (f32(dy) + 0.5) * 10}
@@ -309,7 +309,7 @@ jpeg_ybr_frame_renders_as_rgb :: proc(t: ^testing.T) {
 // The texture upload demands exactly w*h*4 bytes. `frame_to_rgba` is handed
 // a buffer sized from the RAW byte count, which for a 3-sample frame is three
 // times the pixel count — so the identity orientation must trim to the image
-// size. Returning the caller's slice whole failed Skald's size check with
+// size. Returning the caller's slice whole failed the size check with
 // "size mismatch (w=100 h=100, 120000 bytes given)" and the frame never
 // reached the GPU: a black colour image over a correct CPU render.
 @(test)

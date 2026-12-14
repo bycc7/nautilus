@@ -11,11 +11,11 @@ import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 import d "../vendor/dicom"
-import rl "../vendor/skald"
+
 
 @(test)
 viewport_transform_roundtrip_all_orientations :: proc(t: ^testing.T) {
-	bounds := rl.Rect{x = 40, y = 20, w = 800, h = 600}
+	bounds := Rect{x = 40, y = 20, w = 800, h = 600}
 	for rot in 0 ..< 4 {
 		for fh in ([2]bool{false, true}) {
 			for fv in ([2]bool{false, true}) {

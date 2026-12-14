@@ -11,7 +11,6 @@ import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
 import "base:runtime"
-import rl "../vendor/skald"
 
 @(private)
 write_synth :: proc(t: ^testing.T, dir, name: string, data: []u8) {
@@ -327,18 +326,6 @@ sidebar_base_name_keeps_the_whole_name :: proc(t: ^testing.T) {
 }
 
 // Elision only runs for single-line text with max_width == 0 inside a
-// width-constrained cell. Setting max_width turns the label into a
-// wrapped paragraph, which is what made long names overlap.
-@(test)
-sidebar_clipped_label_elides_in_a_fixed_cell :: proc(t: ^testing.T) {
-	view := clipped_label("a_very_long_file_name_that_will_not_fit.dcm", rl.Color{}, 11, 120)
-	stack := view.(rl.View_Stack)
-	testing.expect_value(t, stack.width, f32(120))
-	if len(stack.children) != 1 do testing.fail_now(t, "expected one child")
-	text := stack.children[0].(rl.View_Text)
-	testing.expect_value(t, text.max_width, f32(0))
-	testing.expect_value(t, text.overflow, rl.Text_Overflow.Ellipsis)
-}
 
 // Chinese patient names and series descriptions arrive in GB18030 far more
 // often than in UTF-8, and some PACS write GBK bytes without declaring

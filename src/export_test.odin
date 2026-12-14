@@ -30,7 +30,7 @@ export_test_wait :: proc(s: ^App_State, budget: int) -> int {
 	// in, so a tight loop starves it. Sleep between frames the way the real
 	// run loop does.
 	for i in 0 ..< budget {
-		ns, _ := update(s^, Msg{kind = .Remote_Poll})
+		ns := update(s^, Msg{kind = .Remote_Poll})
 		s^ = ns
 		if s.export_job == nil && !s.export.active && !s.export_pending do return i + 1
 		time.sleep(10 * time.Millisecond)
@@ -45,7 +45,7 @@ export_test_load :: proc(t: ^testing.T, s: ^App_State, pacs: ^Fake_Pacs) {
 	s.remote.dialog.link = fake_pacs_link(pacs) // state_destroy frees it
 
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s^, Msg{kind = .Remote_Load})
+	ns := update(s^, Msg{kind = .Remote_Load})
 	sync.unlock(&update_calling_tests)
 	s^ = ns
 
@@ -343,7 +343,7 @@ export_fetches_instances_in_parallel :: proc(t: ^testing.T) {
 
 	sw := time.tick_now()
 	sync.lock(&update_calling_tests)
-	ns, _ := update(s, Msg{kind = .Remote_Download})
+	ns := update(s, Msg{kind = .Remote_Download})
 	sync.unlock(&update_calling_tests)
 	s = ns
 	export_test_wait(&s, 2000)

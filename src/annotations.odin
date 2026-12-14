@@ -1,7 +1,6 @@
 package nautilus
 
 import "core:math"
-import rl "../vendor/skald"
 
 // Annotations are finished drawings. The in-progress measurement and angle
 // are transient (they follow the cursor), but once the user commits one it
@@ -132,25 +131,3 @@ erase_tolerance :: proc(vp: ^Viewport_Window) -> f64 {
 	return 10 / z
 }
 
-// label_hit_rect is the screen-space box the label text occupies, used to
-// decide whether a press landed on it.
-label_hit_rect :: proc(vp: ^Viewport_Window, bounds: rl.Rect, a: Annotation,
-	font_size: f32) -> rl.Rect {
-	anchor := annotation_label_anchor(a)
-	canvas := image_point_to_canvas(vp, bounds, {f32(anchor.x) - 0.5, f32(anchor.y) - 0.5})
-	// Mirrors the paint call exactly: draw_text places the text baseline at
-	// (canvas + pad, canvas - pad), so the box must extend UP from there by
-	// one line height. Getting this wrong put the box a line below the
-	// digits, which is why a press on the visible text missed.
-	x := canvas.x + label_pad_x
-	y := canvas.y - label_pad_y - font_size
-	return {x, y, label_box_w, font_size}
-}
-
-// annotation_label_hit reports whether `pt` (image space) is on the label.
-annotation_label_hit :: proc(vp: ^Viewport_Window, bounds: rl.Rect, a: Annotation,
-	pt: [2]f64, font_size: f32) -> bool {
-	box := label_hit_rect(vp, bounds, a, font_size)
-	c := image_point_to_canvas(vp, bounds, {f32(pt.x) - 0.5, f32(pt.y) - 0.5})
-	return c.x >= box.x && c.x <= box.x + box.w && c.y >= box.y && c.y <= box.y + box.h
-}

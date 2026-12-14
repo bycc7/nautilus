@@ -129,7 +129,7 @@ truncate_utf8 :: proc(s: string, max: int, allocator := context.allocator) -> st
 // over different totals, so every column drifted — and the drift changed
 // with the panel width, which is why resizing made it worse.
 
-// TAG_SCROLLBAR_GUTTER mirrors Skald's SCROLLBAR_GUTTER (bar 6 + inset 2 +
+// TAG_SCROLLBAR_GUTTER mirrors the scrollbar gutter (bar 6 + inset 2 +
 // 2 px breathing room). Duplicated here because the value is private to the
 // layout implementation.
 TAG_SCROLLBAR_GUTTER :: f32(10)

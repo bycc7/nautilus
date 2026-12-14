@@ -1,7 +1,6 @@
 package nautilus
 
 import "core:fmt"
-import rl "../vendor/skald"
 
 // Task 9: 左侧紧凑树（设计 g2-a）。Patient → Study → Series → [Frame]
 // 展平成一个行列表，交给 `virtual_list` 渲染；帧行只持有索引，标签在
@@ -167,18 +166,6 @@ series_cursor_text :: proc(cursor, count: int) -> string {
 
 // clipped_label renders a single-line label in a fixed-width cell.
 // `Text_Overflow.Ellipsis` is only consulted when max_width == 0; passing
-// max_width switches the node to word-wrap, which is what let long file
-// names grow past the row and overlap the next one. Keep the cap on the
-// container, not on the text.
-@(private)
-clipped_label :: proc(label: string, color: rl.Color, size, width: f32) -> rl.View {
-	return rl.col(
-		rl.text(label, color, size, 0, 0, .Ellipsis),
-		width = max(width, 24),
-		height = 0,
-		cross_align = .Stretch,
-	)
-}
 
 // middle_ellipsis shortens a long identifier by cutting its middle, so a
 // DICOM UID keeps both the (identifying) root and its tail: head +
@@ -209,11 +196,6 @@ sidebar_row_key :: proc(r: Sidebar_Row) -> u64 {
 	return h
 }
 
-@(private)
-sidebar_row_id :: proc(r: Sidebar_Row) -> rl.Widget_ID {
-	return rl.Widget_ID(sidebar_row_key(r))
-}
-
 // Row identity for keeping the selection on the same item across a
 // rebuild (expanding or collapsing a series reindexes the rows).
 @(private)
@@ -238,223 +220,6 @@ find_row :: proc(rows: []Sidebar_Row, ident: Row_Ident) -> int {
 	return -1
 }
 
-// sidebar renders the flat row list. Without a scan it shows the drop hint
-// instead of an empty column.
-sidebar :: proc(ctx: ^rl.Ctx(Msg), s: App_State) -> rl.View {
-	th := ctx.theme
-	if !s.has_tree {
-		// The viewport owns the one open-a-file hint; keep the column's
-		// width so the three-pane layout does not jump when a scan lands.
-		return rl.col(width = sidebar_w())
-	}
 
-	snap := new(Sidebar_Snapshot, context.temp_allocator)
-	snap^ = Sidebar_Snapshot{
-		rows = s.rows,
-		studies = s.tree.studies,
-		patients = s.tree.patients,
-		entries = s.tree.entries,
-		selected = s.selected_row,
-	}
-	// Highlight the series the active panel is showing, so the tree says
-	// where the viewport is while the wheel pages. `s` is a value copy, so
-	// flip_current reads a local copy of the flip state.
-	flip := s.flips[clamp(s.active_vp, 0, MAX_VIEWPORTS - 1)]
-	if e, ok := flip_current(&flip); ok && e < u32(len(s.tree.entries)) {
-		snap.active_study = s.tree.entries[e].study
-		snap.active_series = s.tree.entries[e].series
-		snap.active_valid = true
-	}
-	series_total := 0
-	for st in s.tree.studies do series_total += len(st.series)
 
-	// The list must own a flexing slot: a zero height here collapses the
-	// virtual_list viewport and nothing paints.
-	return rl.col(
-		rl.row(
-			rl.text("检查与序列", th.color.fg_muted, th.font.size_xs),
-			rl.flex(1, rl.spacer(0)),
-			rl.text(fmt.tprintf("%d · %d", len(s.tree.patients), series_total),
-				th.color.primary, th.font.size_xs),
-			width = 0,
-			height = 28,
-			padding = th.spacing.sm,
-			cross_align = .Center,
-		),
-		rl.flex(1, rl.virtual_list(ctx, snap, len(s.rows), 0, {sidebar_w(), 0},
-			sidebar_row_view,
-			proc(st: ^Sidebar_Snapshot, i: int) -> u64 { return sidebar_row_key(st.rows[i]) },
-			overscan = 6,
-			estimated_height = 32,
-			variable_height = true,
-			focusable = true,
-			reveal_row = s.selected_row,
-		)),
-		width = sidebar_w(),
-		height = 0,
-		cross_align = .Stretch,
-	)
-}
 
-// Sidebar_Snapshot is what the deferred row builder reads. The slices are
-// headers into the tree's heap storage, which outlives the frame; the
-// fill-mode `virtual_list` deep-copies this struct, not the arrays.
-Sidebar_Snapshot :: struct {
-	rows:     []Sidebar_Row,
-	studies:  []Study_Node,
-	patients: []Patient_Node,
-	entries:  []Study_Entry,
-	selected: int,
-	// Series shown by the active panel; active_valid gates the highlight.
-	active_study:  u32,
-	active_series: u32,
-	active_valid:  bool,
-}
-
-// sidebar_row_bg resolves the row background in priority order: selection,
-// then the series on screen in the active panel, then hover. `strong`
-// (frame rows) uses the full selection fill; headers and series cards use
-// a lighter tint of the same hue so the two highlight levels read apart.
-@(private)
-sidebar_row_bg :: proc(th: ^rl.Theme, selected, active, hovered: bool, strong := true) -> rl.Color {
-	if selected || active {
-		c := th.color.selection
-		if !strong do c.a *= 0.25
-		return c
-	}
-	if hovered do return th.color.elevated
-	return {}
-}
-
-@(private)
-sidebar_row_view :: proc(ctx: ^rl.Ctx(Msg), st: ^Sidebar_Snapshot, i: int) -> rl.View {
-	th := ctx.theme
-	if st == nil || i < 0 || i >= len(st.rows) do return rl.spacer(frame_row_h())
-	row := st.rows[i]
-	selected := i == st.selected
-	id := sidebar_row_id(row)
-	hov := rl.widget_hovered(ctx, id)
-
-	switch row.kind {
-	case .Patient:
-		bg := sidebar_row_bg(th, selected, false, hov, strong = false)
-		body := rl.row(
-			clipped_label(row.label, th.color.fg, th.font.size_xs, row_w() - scl(56)),
-			rl.flex(1, rl.spacer(0)),
-			rl.text(fmt.tprintf("%d 检查", len(st.patients[row.patient].studies)),
-				th.color.fg_muted, th.font.size_xs),
-			width = 0,
-			height = patient_row_h(),
-			padding = th.spacing.xs,
-			bg = bg,
-			radius = th.radius.sm,
-			cross_align = .Center,
-		)
-		return rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)
-
-	case .Study:
-		bg := sidebar_row_bg(th, selected, false, hov, strong = false)
-		study := &st.studies[row.study]
-		body := rl.row(
-			rl.spacer(th.spacing.xs),
-			clipped_label(row.label, th.color.fg_muted, th.font.size_xs, row_w() - scl(64)),
-			rl.flex(1, rl.spacer(0)),
-			rl.text(fmt.tprintf("%d 幅", study.count), th.color.fg_muted, th.font.size_xs),
-			width = 0,
-			height = study_row_h(),
-			padding = th.spacing.xs,
-			bg = bg,
-			radius = th.radius.sm,
-			cross_align = .Center,
-		)
-		return rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)
-
-	case .Series:
-		ser := &st.studies[row.study].series[row.series]
-		active := st.active_valid && st.active_study == row.study && st.active_series == row.series
-		bg := sidebar_row_bg(th, selected, active, hov, strong = false)
-		badge_color := th.color.fg_muted
-		switch ser.modality {
-		case "CT": badge_color = th.color.success
-		case "MG": badge_color = th.color.warning
-		case "DX", "DR", "CR", "MR": badge_color = th.color.primary
-		}
-		title_color := (selected || active) ? th.color.primary : th.color.fg
-
-		// Two sibling hit regions: the chevron toggles the frame list, the
-		// body selects and shows the series. Nested clickables would both
-		// fire on one click.
-		chevron := row.expanded ? "▼" : "▶"
-		// The chevron shares the title line's 18 px band so it reads as
-		// part of the heading instead of floating at the card top.
-		toggle := rl.clickable(ctx,
-			rl.row(rl.text(chevron, th.color.fg_muted, th.font.size_xs),
-				height = scl(18), cross_align = .Center),
-			Msg{kind = .Toggle_Series, row = i},
-			id = rl.Widget_ID(sidebar_row_key(row) ~ 0xA5A5), focusable = false)
-
-		body := rl.col(
-			rl.row(
-				rl.text(ser.modality, badge_color, th.font.size_xs),
-				clipped_label(row.label, title_color, th.font.size_xs, row_w() - scl(104)),
-				rl.flex(1, rl.spacer(0)),
-				rl.text(series_cursor_text(ser.cursor, len(ser.frames)), th.color.fg_muted, th.font.size_xs),
-				width = 0,
-				height = 18,
-				spacing = th.spacing.xs,
-				cross_align = .Center,
-			),
-			rl.row(
-				rl.text(series_geom_label(ser.cols, ser.rows, ser.bits), th.color.fg_muted, th.font.size_xs),
-				rl.flex(1, rl.spacer(0)),
-				rl.text(fmt.tprintf("Ser #%d", ser.number), th.color.fg_muted, th.font.size_xs),
-				width = 0,
-				height = 14,
-				cross_align = .Center,
-			),
-			rl.progress(ctx, series_progress(ser.cursor, len(ser.frames)),
-				height = 3, color_bg = th.color.border, color_fill = th.color.primary),
-			width = 0,
-			height = series_row_h() - 2 * th.spacing.xs,
-			spacing = 2,
-			cross_align = .Stretch,
-		)
-		card := rl.row(
-			toggle,
-			rl.flex(1, rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)),
-			width = 0,
-			height = series_row_h(),
-			padding = th.spacing.xs,
-			spacing = th.spacing.xs,
-			bg = bg,
-			radius = th.radius.sm,
-			cross_align = .Start,
-		)
-		return card
-
-	case .Frame:
-		entry := st.entries[row.entry]
-		color := selected ? th.color.on_primary : th.color.fg_muted
-		bg := sidebar_row_bg(th, selected, false, hov)
-		// The row shows the image identity: SOPInstanceUID, elided in the
-		// middle so root and tail both stay visible. Files without one
-		// fall back to the file name.
-		name := entry.sop_uid
-		if name == "" do name = base_name(entry.path)
-		// imageIndex first: the frame's 1-based position inside its
-		// series, then the identity with a middle ellipsis.
-		label := fmt.tprintf("%d  %s", entry.pos + 1, middle_ellipsis(name, 26))
-		body := rl.row(
-			rl.spacer(th.spacing.md),
-			clipped_label(label, color, th.font.size_xs, row_w() - scl(22)),
-			width = 0,
-			height = frame_row_h(),
-			padding = th.spacing.xs,
-			bg = bg,
-			radius = th.radius.sm,
-			cross_align = .Center,
-		)
-		return rl.clickable(ctx, body, Msg{kind = .Select_Row, row = i}, id = id, focusable = false)
-	}
-	return rl.spacer(frame_row_h())
-}

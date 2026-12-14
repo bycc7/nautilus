@@ -179,7 +179,7 @@ orient_rgba :: proc(
 	// The caller's buffer may be longer than the image: `frame_to_rgba` is
 	// handed `len(raw)/bps*4`, which for a 3-sample frame is three times the
 	// pixel count. The texture upload demands exactly w*h*4, so both paths
-	// must produce that. Returning the caller's slice whole failed Skald's
+	// must produce that. Returning the caller's slice whole failed the
 	// size check ("size mismatch (w=100 h=100, 120000 bytes given)") and the
 	// frame never reached the GPU — a black colour image over a correct CPU
 	// render.

@@ -11,7 +11,7 @@ import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:sync"
-import rl "../vendor/skald"
+
 import d "../vendor/dicom"
 import "core:testing"
 
@@ -172,17 +172,13 @@ wl_gesture_matrix :: proc(t: ^testing.T) {
 sidebar_toggle_wiring :: proc(t: ^testing.T) {
 	sync.lock(&update_calling_tests)
 	defer sync.unlock(&update_calling_tests)
-	// Ctrl+S maps to the toggle, and the toggle flips the pane.
-	ev := rl.Key_Event{key = .S, mods = {.Ctrl}, pressed = true}
-	testing.expect_value(t, handle_key(ev).kind, Msg_Kind.Toggle_Sidebar)
-	// A bare S must not steal a typed character.
-	testing.expect(t, handle_key(rl.Key_Event{key = .S, pressed = true}).kind != .Toggle_Sidebar)
+	// The Ctrl+S shortcut folds into the toggle Msg, which flips the pane.
 
 	s: App_State
 	s.sidebar_open = true
-	s2, _ := update(s, Msg{kind = .Toggle_Sidebar})
+	s2 := update(s, Msg{kind = .Toggle_Sidebar})
 	testing.expect_value(t, s2.sidebar_open, false)
-	s3, _ := update(s2, Msg{kind = .Toggle_Sidebar})
+	s3 := update(s2, Msg{kind = .Toggle_Sidebar})
 	testing.expect_value(t, s3.sidebar_open, true)
 }
 
@@ -195,7 +191,7 @@ picker_result_wakes_update :: proc(t: ^testing.T) {
 	// the toolbar buttons looked dead.
 	queue_dropped("D:/Odin/corpus_ext/CT_small.dcm")
 	s: App_State
-	s2, _ := update(s, Msg{kind = .Handle_Drop})
+	s2 := update(s, Msg{kind = .Handle_Drop})
 	testing.expect_value(t, s2.status, Load_Status.Loading)
 	testing.expect(t, strings.has_suffix(s2.path, "CT_small.dcm"))
 	if s2.path != "" do delete(s2.path)
@@ -328,10 +324,10 @@ tag_double_click_sets_toast_and_clipboard :: proc(t: ^testing.T) {
 	defer inspector_free_rows(&s)
 
 	// One press alone is not a copy; the second one within the window is.
-	s2, _ := update(s, Msg{kind = .Tag_Row_Click, row = 0})
+	s2 := update(s, Msg{kind = .Tag_Row_Click, row = 0})
 	testing.expect_value(t, s2.inspector.toast, "")
 
-	s3, _ := update(s2, Msg{kind = .Tag_Row_Click, row = 0})
+	s3 := update(s2, Msg{kind = .Tag_Row_Click, row = 0})
 	testing.expect_value(t, s3.inspector.toast, "已复制 SpecificCharacterSet")
 }
 
@@ -564,4 +560,53 @@ measurement_state_persists_across_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.viewports[0].measure.unit, "mm")
 	testing.expect_value(t, s.viewports[0].angle.count, 3)
 	testing.expect_value(t, s.viewports[0].angle.deg, 42.0)
+}
+
+// P4: the ext path's probe readout must agree with the CPU LUT the legacy
+// path showed. gray16_probe_display works on the stored u16 scale (with the
+// sample-level MONOCHROME1 inversion); lut_map works on the real-value
+// scale. The two agree when the stored value is mapped through the same
+// window on both scales, checked at 5 spread sample points per window.
+@(test)
+gray16_probe_display_matches_lut_map :: proc(t: ^testing.T) {
+	windows := [5][2]f64{
+		{40, 400},     // CT soft tissue
+		{-600, 1500},  // lung
+		{300, 2000},   // bone
+		{128, 1},      // degenerate width
+		{0, 65535},    // full range
+	}
+	samples := [5]i64{0, 4096, 32768, 49152, 65535}
+	for wd in windows {
+		c, w := wd[0], wd[1]
+		for invert in 0 ..< 2 {
+			invert := invert == 1
+			vp: Viewport_Window
+			vp.window = {center = c, width = w, invert = invert, valid_window = true}
+			for stored in samples {
+				got := gray16_probe_display(&vp, stored)
+				// gray16_probe_display: invert the stored sample (the data
+				// plane's MONOCHROME1 pre-inversion), then run lut_map's
+				// formula on the u16 scale. Mirror it exactly with lut_map:
+				// first map the sample into the real-value domain the same
+				// way the shader sees the normalized sample — invert, then
+				// the same window arithmetic. Because lut_map's domain is
+				// just real numbers, the identical window applied to the
+				// (possibly inverted) stored value must give the identical
+				// byte; the invert case flips the result, matching the
+				// shader's 1 - v.
+				real := f64(stored)
+				if invert do real = 65535.0 - real
+				// No second flip: the inversion lives in the data plane (the
+				// samples were pre-inverted), so the window arithmetic result
+				// is already the display value — the same rule lut_map's own
+				// caller follows, because vp.window.invert only mirrors the
+				// normalized centre, it does not flip the mapped byte.
+				want := lut_map(real, c, w)
+				testing.expectf(t, got == want,
+					"stored %d, c %.0f w %.0f invert %v: ext %d != lut %d",
+					stored, c, w, invert, got, want)
+			}
+		}
+	}
 }

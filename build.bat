@@ -48,6 +48,8 @@ if not "%RC_CMD%"=="" (
 rem -subsystem:windows keeps Explorer from opening a console beside the
 rem window. The CLI modes attach to the parent console themselves (see
 rem cli_mode / windows_attach_parent_console in src/main.odin).
-%ODIN_CMD% build src -o:speed -subsystem:windows -out:%OUT% %RES_ARG% %*
+rem vendor/odui is the vendored copy of D:/Odin/ui (collection "odui"); the
+rem relative collection path resolves from this repo root, where the build runs.
+%ODIN_CMD% build src -o:speed -subsystem:windows -out:%OUT% -collection:odui=vendor\odui\src %RES_ARG% %*
 if errorlevel 1 exit /b 1
 endlocal

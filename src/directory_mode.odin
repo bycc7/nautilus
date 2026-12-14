@@ -5,9 +5,10 @@ package nautilus
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import odui_core "odui:core"
 import "core:sync"
+import "base:runtime"
 import d "../vendor/dicom"
-import rl "../vendor/skald"
 
 // ---------------------------------------------------------------------------
 // scan hand-off (dialog thread -> update -> scan worker)
@@ -45,33 +46,111 @@ scan_slot_take :: proc() -> (path: string, ok: bool) {
 	return path, true
 }
 
-// begin_scan runs the directory scan on a worker; the tree comes back
-// through the same slot.
-begin_scan :: proc(s: ^App_State, root: string) -> rl.Command(Msg) {
-	set_status(s, fmt.aprintf("scanning %s ...", short_name(root)))
-	return rl.cmd_thread(Msg, Scan_Job{root = strings.clone(root)}, scan_run)
+// g_odu_app is the odui App the window loop runs under, set once by main
+// before app.run. When it is live, begin_scan routes through odui jobs:
+// directory work runs on odui jobs; a bare return value would be dropped by
+// loop, and the tree would never arrive (the P5 bug this fixes). Headless
+// headless tests leave it nil.
+@(private)
+g_odu_app: ^odui_core.App
+
+odu_app_set :: proc(cx: ^odui_core.App) {
+	g_odu_app = cx
 }
 
-Scan_Job :: struct {
-	root: string,
+// begin_scan runs the directory scan on an odui job thread; the tree comes
+// back through the same slot (odu_begin_scan → on_odu_scan_done). A headless
+// test has no odui App: the scan stays parked (nothing dispatches it).
+begin_scan :: proc(s: ^App_State, root: string) {
+	if root == "" do return
+	set_status(s, fmt.aprintf("scanning %s ...", short_name(root)))
+	if g_odu_app != nil {
+		odu_begin_scan(g_odu_app, s, root)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// odu scan path (P5): the directory scan runs on odui jobs (odu_begin_scan),
+// directory scan runs through odui's own jobs (odu_begin_scan) and its
+// completion lands on the UI thread through on_odu_scan_done. `gen` mirrors
+// `load_gen`: a second Open_Directory while a scan is in flight bumps the
+// generation, so the stale tree is dropped instead of overwriting the newer
+// one.
+
+Odu_Scan_Job :: struct {
+	gen:   u64,
+	root:  string, // owned by the job, freed in on_odu_scan_done
+	state: ^App_State,
+}
+
+// odu_scan_gen increments per odu-path scan request; on_odu_scan_done drops
+// results from an older generation.
+@(private)
+odu_scan_gen: u64
+
+// odu_begin_scan starts the directory scan on an odui job thread. The job is
+// heap-allocated: jobs_run only stores a rawptr, the record is freed by the
+// jobs runtime, and the job itself is freed here in on_odu_scan_done.
+odu_begin_scan :: proc(cx: ^odui_core.App, s: ^App_State, root: string) {
+	if cx == nil || root == "" do return
+	odu_scan_gen += 1
+	job := new(Odu_Scan_Job, cx.allocator)
+	job^ = Odu_Scan_Job{
+		gen   = odu_scan_gen,
+		root  = strings.clone(root, cx.allocator),
+		state = s,
+	}
+	if !odui_core.jobs_run(cx, odu_scan_worker, job, on_odu_scan_done) {
+		// No thread available: free the job and surface the failure in the
+		// status line rather than silently doing nothing.
+		delete(job.root, cx.allocator)
+		free(job, cx.allocator)
+		set_status(s, "目录扫描启动失败")
+	}
 }
 
 @(private)
-scan_run :: proc(job: Scan_Job) -> Msg {
-	// The worker's context is not the main thread's, so the scan gets its
-	// own arena and the finished tree is moved onto the process heap.
-	tree := scan_directory(job.root, allocator = context.allocator)
-	sync.lock(&scan_slot.lock)
+odu_scan_worker :: proc "contextless" (job: rawptr) {
+	j := (^Odu_Scan_Job)(job)
+	// scan_directory swaps context.allocator to its caller's allocator, so
+	// the finished tree (and everything inside it) is owned by the heap
+	// allocator the job carries. A fresh OS thread has a default context;
+	// that is exactly what we want: `allocator = context.allocator` inside
+	// scan_directory resolves to the process heap, which outlives this
+	// thread and moves cleanly to install_odu_scan on the UI thread.
+	context = runtime.default_context()
+	tree := scan_directory(j.root)
+	// Publish through the shared scan slot — one tree at a
+	// time, latest wins. The slot owns its tree; a newer scan destroys an
+	// older parked one here.
+	sync.mutex_lock(&scan_slot.lock)
 	if scan_slot.tree.entries != nil do study_tree_destroy(&scan_slot.tree)
 	scan_slot.tree = tree
 	scan_slot.done = true
-	sync.unlock(&scan_slot.lock)
-	delete(job.root)
-	return Msg{kind = .Noop}
+	scan_slot.ready = false
+	sync.mutex_unlock(&scan_slot.lock)
 }
 
-// install_scan adopts a finished scan. Called from update's drain.
-install_scan :: proc(s: ^App_State) -> bool {
+// on_odu_scan_done runs on the UI thread (jobs on_done contract): adopt the
+// scan unless a newer request superseded it, then free the job.
+@(private)
+on_odu_scan_done :: proc(cx: ^odui_core.App, job: rawptr) {
+	j := (^Odu_Scan_Job)(job)
+	s := j.state
+	stale := j.gen != odu_scan_gen
+	free(j, cx.allocator)
+	if stale {
+		// A newer scan superseded this one; its slot publish is dropped by
+		// the newer worker/on_done pair.
+		return
+	}
+	install_odu_scan(s)
+}
+
+// install_odu_scan adopts the tree the odu scan worker parked in the slot.
+// Same adoption contract as install_scan minus the slot drain (the caller
+// just ran it), so the odu path can rebind panels and rows identically.
+install_odu_scan :: proc(s: ^App_State) -> bool {
 	sync.lock(&scan_slot.lock)
 	if !scan_slot.done {
 		sync.unlock(&scan_slot.lock)
@@ -80,8 +159,15 @@ install_scan :: proc(s: ^App_State) -> bool {
 	tree := scan_slot.tree
 	scan_slot.tree = {}
 	scan_slot.done = false
+	scan_slot.ready = false
 	sync.unlock(&scan_slot.lock)
+	return adopt_tree(s, tree)
+}
 
+// adopt_tree is the shared tail of both scan installers: swap `s.tree` in,
+// rebuild rows, reset the selection and rebind the panels.
+@(private)
+adopt_tree :: proc(s: ^App_State, tree: Study_Tree) -> bool {
 	if s.has_tree {
 		sidebar_destroy_rows(s.rows)
 		study_tree_destroy(&s.tree)
@@ -99,6 +185,20 @@ install_scan :: proc(s: ^App_State) -> bool {
 	set_status(s, fmt.aprintf("%d files, %d studies, %d series",
 		len(s.tree.entries), len(s.tree.studies), count_series(&s.tree)))
 	return true
+}
+
+// install_scan adopts a finished scan. Called from update's drain.
+install_scan :: proc(s: ^App_State) -> bool {
+	sync.lock(&scan_slot.lock)
+	if !scan_slot.done {
+		sync.unlock(&scan_slot.lock)
+		return false
+	}
+	tree := scan_slot.tree
+	scan_slot.tree = {}
+	scan_slot.done = false
+	sync.unlock(&scan_slot.lock)
+	return adopt_tree(s, tree)
 }
 
 @(private)
@@ -248,8 +348,7 @@ show_entry_in :: proc(s: ^App_State, entry: u32, vp: int) {
 		_ = decode_pool_submit(pool_ref(), {key = key, priority = .Current, generation = seq, viewport = vp})
 		set_status(s, fmt.aprintf("%s  (seq %d)", short_name(path), seq))
 	} else {
-		cmd := begin_load(s, path)
-		_ = cmd
+		begin_load(s, path)
 	}
 
 	if s.pool_ready && len(f.frames) > 1 {

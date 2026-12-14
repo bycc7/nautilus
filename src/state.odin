@@ -8,6 +8,11 @@ package nautilus
 // painter needs, so the copies never alias each other's scratch.
 
 import d "../vendor/dicom"
+import odui "odui:ui"
+
+// odui_gpu_tex aliases the odui host-texture handle so Viewport_Window can
+// hold one without importing odui twice. Zero value = no texture.
+odui_gpu_tex :: odui.Image
 
 // Measurement is the length overlay: two image-space endpoints, the
 // honest unit, and whether it is currently being dragged.
@@ -21,10 +26,23 @@ Measurement :: struct {
 }
 
 Viewport_Window :: struct {
+	// P3 legacy texture keys. The odui path owns its texture through
+	// gpu_img below; tex_name stays for P4+ to remove (state_init writes it).
 	tex_name: string, // "nautilus://vp/0/full"
 	tex_w:    u32,
 	tex_h:    u32,
 	has_tex:  bool, // a texture exists at tex_name with tex_w/tex_h
+
+	// P3 odui GPU texture: created through odui core.image_create, updated in
+	// place with image_update, destroyed with image_destroy. `gpu_is_gray`
+	// pins the format the handle was created with (Gray16 or RGBA8); a frame
+	// whose format class changes destroys and rebuilds the texture. Managed by
+	// paint_viewport_ext in ui_viewport.odin, main thread only.
+	gpu_img:     odui_gpu_tex,
+	gpu_is_gray: bool,
+	gpu_w:       u32,
+	gpu_h:       u32,
+	gpu_ok:      bool,
 
 	img_w: int,
 	img_h: int,
@@ -182,7 +200,7 @@ Load_Result :: struct {
 	// A single-file load also carries the header fields the sidebar groups on.
 	// It is a pointer on purpose: App_State embeds a [1024]Load_Result queue, so
 	// every byte here costs a kilobyte of state and the state is copied onto
-	// Skald's stack. Owned by the result; release with free_scan_entry.
+	// the worker. Owned by the result; release with free_scan_entry.
 	entry:   ^Scan_Result,
 	err:     string,
 	open_ms: f64,

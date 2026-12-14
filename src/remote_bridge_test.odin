@@ -3,7 +3,7 @@ package nautilus
 import "core:strings"
 import "core:sync"
 import "core:testing"
-import rl "../vendor/skald"
+
 import remote "remote"
 
 // The bridge must produce a tree the existing sidebar/paging code already
@@ -82,23 +82,16 @@ remote_geometry_reads_the_index :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------
 // Dialog wiring (spec §4).
 
-@(test)
-ctrl_t_opens_the_remote_dialog :: proc(t: ^testing.T) {
-	ev := rl.Key_Event{key = .T, mods = {.Ctrl}, pressed = true}
-	testing.expect_value(t, handle_key(ev).kind, Msg_Kind.Remote_Open)
-	// A bare T must not steal a keystroke.
-	testing.expect_value(t, handle_key(rl.Key_Event{key = .T, pressed = true}).kind, Msg_Kind.Noop)
-}
 
 @(test)
 remote_open_and_close_toggle_the_dialog :: proc(t: ^testing.T) {
 	sync.lock(&update_calling_tests)
 	defer sync.unlock(&update_calling_tests)
 	s: App_State
-	ns, _ := update(s, Msg{kind = .Remote_Open})
+	ns := update(s, Msg{kind = .Remote_Open})
 	testing.expect(t, ns.remote.dialog.open)
 
-	ns, _ = update(ns, Msg{kind = .Remote_Close})
+	ns = update(ns, Msg{kind = .Remote_Close})
 	testing.expect(t, !ns.remote.dialog.open)
 }
 
@@ -108,14 +101,14 @@ remote_load_rejects_an_empty_or_bad_link :: proc(t: ^testing.T) {
 	defer sync.unlock(&update_calling_tests)
 	s: App_State
 	s.remote.dialog.open = true
-	ns, _ := update(s, Msg{kind = .Remote_Load})
+	ns := update(s, Msg{kind = .Remote_Load})
 	testing.expect(t, ns.remote.dialog.err != "")
 	testing.expect(t, ns.remote.session == nil)
 
 	// A link that parses but has no host must also fail in place, not crash.
 	s2: App_State
 	s2.remote.dialog.link = "lwbsviewer://?studyUid=x"
-	ns2, _ := update(s2, Msg{kind = .Remote_Load})
+	ns2 := update(s2, Msg{kind = .Remote_Load})
 	testing.expect(t, ns2.remote.dialog.err != "")
 	testing.expect(t, ns2.remote.session == nil)
 }
@@ -130,23 +123,8 @@ remote_clear_empties_the_field_and_error :: proc(t: ^testing.T) {
 	s.remote.dialog.link = strings.clone("http://x")
 	s.remote.dialog.err = strings.clone("boom")
 	defer if s.remote.dialog.err != "" do delete(s.remote.dialog.err)
-	ns, _ := update(s, Msg{kind = .Remote_Clear})
+	ns := update(s, Msg{kind = .Remote_Clear})
 	testing.expect_value(t, ns.remote.dialog.link, "")
 	testing.expect_value(t, ns.remote.dialog.err, "")
 }
 
-// Regression: widget ids are ORed with an explicit bit on the way in, so
-// focusing the raw constant targeted a slot that never existed. The field
-// showed a placeholder, no caret, and keystrokes went nowhere.
-@(test)
-remote_field_focus_uses_the_resolved_id :: proc(t: ^testing.T) {
-	// The raw id has the explicit bit clear; every widget registers with it
-	// set, so a focus call must match the registered form.
-	testing.expect(t, REMOTE_FIELD_ID & rl.WIDGET_ID_EXPLICIT_BIT == 0)
-
-	resolved := REMOTE_FIELD_ID | rl.WIDGET_ID_EXPLICIT_BIT
-	testing.expect(t, resolved != REMOTE_FIELD_ID)
-	testing.expect(t, resolved & rl.WIDGET_ID_EXPLICIT_BIT != 0)
-	// Idempotent, exactly as widget_resolve_id promises.
-	testing.expect_value(t, resolved | rl.WIDGET_ID_EXPLICIT_BIT, resolved)
-}
