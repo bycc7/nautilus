@@ -1,0 +1,13 @@
+{
+  "toolchain": "odin dev-2026-12-nightly:709b1cf",
+  "date": "2026-12-14",
+  "scene": "A",
+  "vsync": true,
+  "window": "1600x900 dip client 1616x939 px",
+  "texture": "4096x3300 Gray16 (27033600 bytes), gradient+noise",
+  "viewports": 4,
+  "present_to_present_ms": {"n": 380, "p50": 16.685, "p95": 16.907, "p99": 17.052, "mean": 16.728},
+  "image_update_ms": {"present": false, "bytes": 27033600, "every": 5, "n": 0, "p50": 0.000, "p95": 0.000, "p99": 0.000, "mean": 0.000},
+  "gpu_draw_avg_ms": 2.551,
+  "limits": "SetMaximumFrameLatency(1) via odui gpu_init; FLIP_DISCARD 2-buffer swapchain; Present(0) uncapped or Present(1) per run"
+}
