@@ -302,12 +302,14 @@ odu_sidebar_view :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State) {
 	rows := odu_outline_rows(s)
 	if oui.col(cx, {size = {odui_core.size_fixed(odu_sidebar_width_of()), oui.fill(1)},
 	                bg = cx.theme.colors.surface}) {
+		// indent_dip 8 (vendor default 16): four levels at 16 ate ~64 DIP
+		// of a 220 DIP pane before any text. 8 keeps the hierarchy legible.
 		res := oui.outline_table(cx, rows, []oui.Table_Column{{title = "检查与序列"}}, nil, nil,
-			&odu_outline_state)
+			&odu_outline_state, {indent_dip = 8})
 		// Disclosure chevron: rebuild the flat rows through the same
-		// toggle_series path.
+		// toggle path for patient, study and series headers.
 		if res.toggled_row >= 0 && res.toggled_row < len(s.rows) {
-			odu_send(s, Msg{kind = .Toggle_Series, row = res.toggled_row})
+			odu_send(s, Msg{kind = .Toggle_Row, row = res.toggled_row})
 		}
 		// Double click on a frame row flips straight to that image.
 		if res.double_clicked_row >= 0 && res.double_clicked_row < len(s.rows) {

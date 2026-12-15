@@ -24,3 +24,9 @@ P3 注意：本审计不覆盖 P1 场景 B 发现的 `gpu_update_texture` 全量
 - 补丁：每 Device 惰性驻留一块同 format 的 STAGING 纹理（CPUAccess=WRITE，行带预算 `STAGE_CAP = 8 MB`，超宽帧每块至少 1 行）；每次上传按行带 Map(WRITE_DISCARD) → memcpy 进 mapped RowPitch → `CopySubresourceRegion` 回 DEFAULT 目标。签名、语义（全量替换）不变。设备关停时释放；设备丢失随整体重建惰性恢复。
 - 实现（定稿）：整幅 staging（同尺寸同 format，STAGING+CPU 写），每次上传一次 Map(WRITE_DISCARD) → 整帧 memcpy → 一次全图 CopySubresourceRegion。DISCARD 在前一次上传仍在途时由驱动换新分配，回环上传不等待 GPU。
 - 验收：探针场景 B（4096×3300 Gray16，27,033,600 B，每 5 帧上传一次，84 次）补丁后复测三轮：p50 2.6 / 2.6 / 4.5 ms，p95 7–17 ms——达标（< 30 ms）。补丁前基线 p50 2787.5 ms / p95 3946.6 ms（results_B_uncapped.json，数据来源探针场景 B）。p99 偶发 0.2–0.9 s 尖刺来自 Present 竞争，非上传稳态。
+- 文件：`gpu/d3d11/d3d11.odin`（`gpu_update_texture` 的 Map 调用）
+- 问题：上条补丁对 STAGING 纹理用 `WRITE_DISCARD`，D3D11 只允许普通 `WRITE`，返回 E_INVALIDARG。首次 `image_create` 上传成功，之后每次 `image_update` 失败，画面停留在首张纹理与默认窗位。
+- 补丁：Map 标志改 `.WRITE`。验收：探针式连续上传 2463 次 0 失败，`--capture` 截图窗位正常应用（commit 774b614）。
+- 文件：`core/outline.odin`（chevron 热区）
+- 问题：折叠箭头热区 16×16 DIP，真实鼠标难点中；患者/检查层箭头点了无反应（Nautilus 侧已实现三层折叠）。
+- 补丁：chevron 框放大到 24×24 DIP，图标 12→14。

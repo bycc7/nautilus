@@ -176,7 +176,9 @@ adopt_tree :: proc(s: ^App_State, tree: Study_Tree) -> bool {
 	s.has_tree = true
 	if s.expanded == nil do s.expanded = make(map[Series_Key]bool)
 	clear(&s.expanded) // indices are scan-scoped
-	s.rows = sidebar_build_rows(&s.tree, &s.expanded)
+	clear(&s.patient_closed)
+	clear(&s.study_closed)
+	s.rows = sidebar_build_rows_ex(&s.tree, &s.expanded, &s.patient_closed, &s.study_closed)
 	s.selected_row = 0
 	// Panels follow the series list order; slot 0 is the first series.
 	assign_slots(s, &s.tree)
@@ -259,19 +261,34 @@ select_row :: proc(s: ^App_State, row: int) {
 // toggle_series opens or closes one series card without changing the
 // displayed frame or the panel bindings.
 toggle_series :: proc(s: ^App_State, row: int) {
+	toggle_tree_row(s, row)
+}
+
+// toggle_tree_row opens or closes one header row (patient, study or
+// series) without changing the selection's identity.
+toggle_tree_row :: proc(s: ^App_State, row: int) {
 	if !s.has_tree || row < 0 || row >= len(s.rows) do return
 	r := s.rows[row]
-	if r.kind != .Series do return
+	switch r.kind {
+	case .Patient:
+		if s.patient_closed == nil do s.patient_closed = make(map[u32]bool)
+		s.patient_closed[r.patient] = !s.patient_closed[r.patient]
+	case .Study:
+		if s.study_closed == nil do s.study_closed = make(map[u32]bool)
+		s.study_closed[r.study] = !s.study_closed[r.study]
+	case .Series:
+		if s.expanded == nil do s.expanded = make(map[Series_Key]bool)
+		key := Series_Key{study = r.study, series = r.series}
+		s.expanded[key] = !s.expanded[key]
+	case .Frame:
+		return
+	}
 
-	if s.expanded == nil do s.expanded = make(map[Series_Key]bool)
-	key := Series_Key{study = r.study, series = r.series}
-	s.expanded[key] = !s.expanded[key]
-
-	// Inserting or removing the frame block reindexes every later row, so
+	// Inserting or removing a child block reindexes every later row, so
 	// re-find the selected item by identity instead of keeping the index.
 	ident := row_ident(s.rows[clamp(s.selected_row, 0, len(s.rows) - 1)])
 	sidebar_destroy_rows(s.rows)
-	s.rows = sidebar_build_rows(&s.tree, &s.expanded)
+	s.rows = sidebar_build_rows_ex(&s.tree, &s.expanded, &s.patient_closed, &s.study_closed)
 	next := find_row(s.rows, ident)
 	if next < 0 do next = min(row, len(s.rows) - 1)
 	s.selected_row = next

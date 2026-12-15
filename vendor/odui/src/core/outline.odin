@@ -235,13 +235,15 @@ outline_table :: proc(
 			chev := push_box(cx, {
 				label     = "outline-chevron",
 				salt      = uintptr(row),
-				size_spec = {size_fixed(16), size_fixed(16)},
+				// Nautilus patch: 24 DIP hit area (was 16) - a 16 px chevron
+				// is easy to miss with a real mouse; row height is 32.
+				size_spec = {size_fixed(24), size_fixed(24)},
 				align     = .Center,
 				justify   = .Center,
 				flags     = {.Clickable},
 			}, loc)
 			if chev != nil {
-				_ = icon_leaf(cx, row_data.expanded ? .Chevron_Down : .Chevron_Right, 12, sel ? the.colors.on_primary : the.colors.fg_muted)
+				_ = icon_leaf(cx, row_data.expanded ? .Chevron_Down : .Chevron_Right, 14, sel ? the.colors.on_primary : the.colors.fg_muted)
 				if was_clicked(cx, chev.id) > 0 {
 					res.toggled_row = row
 				}

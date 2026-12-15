@@ -65,23 +65,36 @@ frame_row_h :: proc() -> f32 { return scl(24) }
 // is one card (modality badge, description, geometry, cursor, slice bar);
 // its frames are listed only when the series is expanded.
 sidebar_build_rows :: proc(tree: ^Study_Tree, expanded: ^map[Series_Key]bool, allocator := context.allocator) -> []Sidebar_Row {
+	return sidebar_build_rows_ex(tree, expanded, nil, nil, allocator)
+}
+
+// sidebar_build_rows_ex folds the patient and study levels too:
+// patient_closed/study_closed mark collapsed nodes (absent = open, nil =
+// everything open). Series use `expanded` as before (absent = closed).
+sidebar_build_rows_ex :: proc(tree: ^Study_Tree, expanded: ^map[Series_Key]bool, patient_closed: ^map[u32]bool, study_closed: ^map[u32]bool, allocator := context.allocator) -> []Sidebar_Row {
 	rows: [dynamic]Sidebar_Row
 	for patient, pi in tree.patients {
 		name := patient.name
 		if name == "" do name = "未知患者"
+		p_open := patient_closed == nil || !patient_closed[u32(pi)]
 		append(&rows, Sidebar_Row{
 			kind = .Patient,
 			label = fmt.aprintf("%s", name, allocator = allocator),
 			patient = u32(pi),
+			expanded = p_open,
 		})
+		if !p_open do continue
 		for si in patient.studies {
 			study := &tree.studies[si]
+			s_open := study_closed == nil || !study_closed[si]
 			append(&rows, Sidebar_Row{
 				kind = .Study,
 				label = study_row_label(study, allocator),
 				patient = u32(pi),
 				study = si,
+				expanded = s_open,
 			})
+			if !s_open do continue
 			for sci in 0 ..< len(study.series) {
 				ser := &study.series[sci]
 				key := Series_Key{study = si, series = u32(sci)}

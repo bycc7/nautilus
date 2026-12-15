@@ -68,7 +68,9 @@ remote_install_index :: proc(s: ^App_State, study: ^remote.Study_Index) {
 	s.has_tree = true
 	if s.expanded == nil do s.expanded = make(map[Series_Key]bool)
 	clear(&s.expanded) // indices are tree-scoped
-	s.rows = sidebar_build_rows(&s.tree, &s.expanded)
+	clear(&s.patient_closed)
+	clear(&s.study_closed)
+	s.rows = sidebar_build_rows_ex(&s.tree, &s.expanded, &s.patient_closed, &s.study_closed)
 	s.selected_row = -1
 	s.remote.total = len(s.tree.entries)
 	s.remote.fetched = 0

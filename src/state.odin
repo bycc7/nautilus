@@ -147,6 +147,10 @@ App_State :: struct {
 	// expanded holds the series cards whose frame list is open in the tree.
 	// Keyed by scan-scoped indices and cleared on every new scan.
 	expanded: map[Series_Key]bool,
+	// patient_closed / study_closed mark collapsed tree levels above the
+	// series (absent = open). Scan-scoped indices, cleared with `expanded`.
+	patient_closed: map[u32]bool,
+	study_closed:   map[u32]bool,
 
 	// Multi-viewport layout and the per-viewport paging state.
 	layout: View_Layout,

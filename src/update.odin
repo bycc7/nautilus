@@ -36,6 +36,7 @@ Msg_Kind :: enum u8 {
 	Tree_Scanned, // a Study_Tree is waiting in `scan_slot`
 	Select_Row,
 	Toggle_Series, // chevron: open/close one series' frame list
+	Toggle_Row,    // chevron: open/close any header row (patient/study/series)
 	Page_Next,
 	Page_Prev,
 	Layout_Cycle,
@@ -319,7 +320,9 @@ install_result :: proc(s: ^App_State, res: Load_Result) {
 		s.has_tree = true
 		if s.expanded == nil do s.expanded = make(map[Series_Key]bool)
 		clear(&s.expanded) // indices are tree-scoped
-		s.rows = sidebar_build_rows(&s.tree, &s.expanded)
+		clear(&s.patient_closed)
+		clear(&s.study_closed)
+		s.rows = sidebar_build_rows_ex(&s.tree, &s.expanded, &s.patient_closed, &s.study_closed)
 		// patient, study, series: highlight the series card.
 		s.selected_row = 0
 		if len(s.rows) > 0 do s.selected_row = min(2, len(s.rows) - 1)
@@ -508,8 +511,8 @@ update :: proc(s: App_State, m: Msg) -> App_State {
 	case .Select_Row:
 		select_row(&ns, m.row)
 
-	case .Toggle_Series:
-		toggle_series(&ns, m.row)
+	case .Toggle_Series, .Toggle_Row:
+		toggle_tree_row(&ns, m.row)
 
 	case .Page_Next:
 		page(&ns, .Forward, m.vp)
