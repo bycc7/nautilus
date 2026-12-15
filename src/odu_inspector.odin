@@ -440,15 +440,19 @@ odu_inspector_divider :: proc(cx: ^oui.Context, s: ^App_State) {
 	opts: odui_core.Box_Options
 	opts.label = "inspector-divider"
 	opts.salt = 0x7A30
-	opts.flags = {.Clickable, .Draw_Bg}
-	opts.size_spec = {odui_core.size_fixed(5), oui.SIZE_FILL}
+	opts.flags = {.Clickable}
+	// 9 DIP hit box; the visible 1 DIP line is a centred child. The old
+	// form filled the whole box with the border colour (a fat bar).
+	opts.size_spec = {odui_core.size_fixed(9), oui.SIZE_FILL}
 	opts.cursor = .Resize_EW
-	opts.style = {bg_color = cx.theme.colors.border}
 	b := odui_core.push_box(cx, opts)
 	if b == nil do return
 	defer odui_core.pop_box(cx)
 
 	resp := oui.response_of(cx, b.id)
+	if oui.col(cx, {size = {odui_core.size_fixed(1), oui.fill(1)},
+	                align = .Center, bg = cx.theme.colors.border}) {
+	}
 	if resp.hovered do odui_core.request_cursor(cx, .Resize_EW)
 	// resp.pressed is level-triggered (true every held frame), so latch
 	// the origin once; re-latching each frame makes dx always zero.

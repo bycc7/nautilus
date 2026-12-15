@@ -1057,12 +1057,13 @@ emit_box_primitive :: proc(cx: ^Context, b: ^Box) {
 			// An inward stroke on a fractional edge cannot cover a whole pixel
 			// row: the SDF spreads it over two rows at partial alpha, which
 			// reads as a gap beside crisp edges. mygo rounds every fill's edges
-			// to device pixels (Painter.snap); do the same for bordered boxes
-			// only, so plain backgrounds keep their exact fractional rect. The
-			// layout, hit, clip and caret paths still see the fractional
-			// b.rect.
-			if .Draw_Border in b.flags && b.style.border_width >= 1 &&
-			   b.style.border_width == f32(int(b.style.border_width)) && !b.world_transformed {
+			// to device pixels (Painter.snap); do the same for every fill so
+			// fractional-DPI edges (e.g. a 1 DIP border at 125% = 1.25 px, or a
+			// borderless rounded button at a fractional x) land on whole
+			// pixels uniformly instead of alternating crisp/partial edges
+			// from box to box. The layout, hit, clip and caret paths still
+			// see the fractional b.rect; only this primitive snaps.
+			if !b.world_transformed {
 				x0 := math.round(r[0])
 				y0 := math.round(r[1])
 				x1 := math.round(r[2])

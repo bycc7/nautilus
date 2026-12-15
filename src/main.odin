@@ -136,18 +136,33 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 	opts: odui_core.Box_Options
 	opts.label = vertical ? "divider-v" : "divider-h"
 	opts.salt = vertical ? 0x5D1 : 0x5D2
-	opts.flags = {.Clickable, .Draw_Bg}
+	opts.flags = {.Clickable}
+	// 9 DIP hit box, but the visible line is a 1 DIP child centred in it:
+	// filling the whole hit box with the border colour drew a fat bar.
+	opts.justify = .Center
+	opts.align = .Center
 	if vertical {
-		opts.size_spec = {odui_core.size_fixed(5), oui.SIZE_FILL}
+		opts.size_spec = {odui_core.size_fixed(9), oui.SIZE_FILL}
 		opts.cursor = .Resize_EW
 	} else {
-		opts.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(5)}
+		opts.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(9)}
 		opts.cursor = .Resize_NS
 	}
-	opts.style = {bg_color = cx.theme.colors.border}
 	b := odui_core.push_box(cx, opts)
 	if b == nil do return
 	defer odui_core.pop_box(cx)
+	{
+		line: odui_core.Box_Options
+		line.label = vertical ? "divider-v-line" : "divider-h-line"
+		line.salt = vertical ? 0x5D3 : 0x5D4
+		line.flags = {.Draw_Bg}
+		line.size_spec = vertical ? {odui_core.size_fixed(1), oui.SIZE_FILL} :
+			{oui.SIZE_FILL, odui_core.size_fixed(1)}
+		line.style = {bg_color = cx.theme.colors.border}
+		if lb := odui_core.push_box(cx, line); lb != nil {
+			odui_core.pop_box(cx)
+		}
+	}
 
 	resp := oui.response_of(cx, b.id)
 	if resp.hovered {
@@ -526,7 +541,7 @@ odu_pane :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_Gestu
 		vp_ext_build(cx, win, s, g, i)
 		return
 	}
-	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center,
+	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center, justify = .Center,
 	                bg = {0, 0, 0, 1}}) {
 		oui.label(cx, "Ctrl+O 打开文件", .Muted)
 		oui.label(cx, "Ctrl+D 打开目录", .Muted)

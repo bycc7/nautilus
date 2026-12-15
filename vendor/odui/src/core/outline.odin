@@ -223,7 +223,13 @@ outline_table :: proc(
 			// Nautilus patch: left padding 10 -> 4 DIP - the depth-0 patient
 			// row started too far right (10 + 24 chevron); hierarchy still
 			// comes from indent_dip*depth, indent/chevron size unchanged.
-			padding     = {4, 6, 10, 6},
+			// Vertical padding 6 -> 4 DIP: the chevron box is 24 DIP, taller
+			// than the old 20 DIP content height (32 - 6 - 6), so it was
+			// placed at the content top with its centre +2 DIP low - the
+			// (correctly centred) label then read as sitting high beside
+			// it. Content height is now exactly the chevron height, so both
+			// centre on the row.
+			padding     = {4, 4, 10, 4},
 			gap         = 4,
 			align       = .Center,
 			flags       = {.Clip},
@@ -258,8 +264,14 @@ outline_table :: proc(
 		t := label(cx, row_data.label, .Body)
 		if t != nil {
 			// Single line beside the disclosure chevron: cap-height centring
-			// keeps the arrow and the label on one optical line (§4).
+			// keeps the arrow and the label on one optical line (§4). Fill
+			// the cell's cross axis and centre via text_valign (the
+			// tree_node caption pattern) instead of relying on the label's
+			// text-height leaf being centred by the parent's align: the
+			// line box is then centred in the full row height directly.
 			t.flags += {.Text_Optical_Center}
+			t.size_spec[1] = SIZE_GROW
+			t.text_valign = .Center
 		}
 		if sel {
 			t.style.text_color = the.colors.on_primary

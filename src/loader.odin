@@ -280,20 +280,26 @@ frame_bytes_gray16 :: proc(f: ^Cached_Frame, vp: ^Viewport_Window, dst: []u8) ->
 // orient_gray16 is orient_rgba's 16-bit sample counterpart: produces the
 // displayed (rotated + flipped) version of a mapped Gray16 frame for the
 // texture upload, matching canvas_point_to_image exactly (the same transform
-// matrix, applied at sample granularity). Identity orientation returns `src`
-// itself — no copy, no allocation.
+// matrix, applied at sample granularity). `negate` bit-inverts every sample
+// (65535-v) — the data-plane negation the invert toggle needs, since the
+// Gray16 shader's ext params are only [width, center] with no invert bit:
+// negating the samples is a true ramp reversal, where mirroring only the
+// window centre would merely shift the window. Identity orientation without
+// negation returns `src` itself — no copy, no allocation; negation always
+// copies, even at identity orientation.
 orient_gray16 :: proc(
 	src:    []u8,
 	w, h:   int,
 	rotate: int,
 	flip_h, flip_v: bool,
+	negate := false,
 	allocator := context.allocator,
 ) -> (out: []u8, ow: int, oh: int) {
 	rotated := rotate == 1 || rotate == 3
 	ow = rotated ? h : w
 	oh = rotated ? w : h
 	need := ow * oh * 2
-	if rotate == 0 && !flip_h && !flip_v {
+	if rotate == 0 && !flip_h && !flip_v && !negate {
 		return src[:min(len(src), need)], w, h
 	}
 	out = make([]u8, need, allocator)
@@ -313,7 +319,8 @@ orient_gray16 :: proc(
 			if flip_v do v = 1 - v
 			ix := clamp(int(u * f32(w)), 0, w - 1)
 			iy := clamp(int(v * f32(h)), 0, h - 1)
-			o[dy * ow + dx] = s[iy * w + ix]
+			sv := s[iy * w + ix]
+			o[dy * ow + dx] = negate ? ~sv : sv
 		}
 	}
 	return out, ow, oh

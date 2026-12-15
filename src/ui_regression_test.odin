@@ -585,24 +585,14 @@ gray16_probe_display_matches_lut_map :: proc(t: ^testing.T) {
 			vp.window = {center = c, width = w, invert = invert, valid_window = true}
 			for stored in samples {
 				got := gray16_probe_display(&vp, stored)
-				// gray16_probe_display: invert the stored sample (the data
-				// plane's MONOCHROME1 pre-inversion), then run lut_map's
-				// formula on the u16 scale. Mirror it exactly with lut_map:
-				// first map the sample into the real-value domain the same
-				// way the shader sees the normalized sample — invert, then
-				// the same window arithmetic. Because lut_map's domain is
-				// just real numbers, the identical window applied to the
-				// (possibly inverted) stored value must give the identical
-				// byte; the invert case flips the result, matching the
-				// shader's 1 - v.
-				real := f64(stored)
-				if invert do real = 65535.0 - real
-				// No second flip: the inversion lives in the data plane (the
-				// samples were pre-inverted), so the window arithmetic result
-				// is already the display value — the same rule lut_map's own
-				// caller follows, because vp.window.invert only mirrors the
-				// normalized centre, it does not flip the mapped byte.
-				want := lut_map(real, c, w)
+				// Reference (build_lut) semantics: window the stored
+				// sample, then flip the byte when invert is set. The GPU
+				// path reaches the same byte via negated samples plus a
+				// mirrored centre: map(65535-v, 65535-c) == 1 - map(v, c).
+				// (The old expectation flipped the sample into a plain
+				// window, which is a window shift, not an inversion.)
+				want := lut_map(f64(stored), c, w)
+				if invert do want = 255 - want
 				testing.expectf(t, got == want,
 					"stored %d, c %.0f w %.0f invert %v: ext %d != lut %d",
 					stored, c, w, invert, got, want)

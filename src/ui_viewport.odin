@@ -372,8 +372,14 @@ vp_ext_destroy :: proc(i: int) {
 // ext_params_gray converts the live W/L (stored-value domain) into the
 // normalized [0,1] pair the External_Gray16 shader expects: the sample value
 // range is u16, so width/65535 and center/65535 on the 0..1 sample scale.
-// MONOCHROME1 was pre-inverted at sample level (frame_bytes_gray16), so the
-// window level mirrors on the normalized axis for the invert case.
+// The centre mirrors when invert is set — but only together with the
+// sample-level negation in gray16_effective_negate. Mirroring alone (the
+// old handling) merely shifts the window along a still-positive-slope ramp
+// on the un-flipped M2 samples; mirrored centre PLUS negated samples is an
+// exact inversion: map(65535-v, 65535-c) == 1 - map(v, c) in the shader's
+// interval form. The plain {w,c} alternative was capture-tested and blows
+// MONOCHROME1 defaults to white (pre-flipped samples saturate a window
+// centred in the stored domain), so the mirror stays, paired with the flip.
 ext_params_gray :: proc(vp: ^Viewport_Window) -> [2]f32 {
 	w := clamp(max(vp.window.width, 1.0) / 65535.0, 0.0, 1.0)
 	c := clamp(vp.window.center / 65535.0, 0.0, 1.0)
@@ -381,19 +387,31 @@ ext_params_gray :: proc(vp: ^Viewport_Window) -> [2]f32 {
 	return {f32(w), f32(c)}
 }
 
+// gray16_effective_negate is whether the uploaded Gray16 samples must be
+// negated (65535-v) relative to what frame_bytes_gray16 produced. That copy
+// already negates MONOCHROME1 samples (the photometric inversion), and the
+// window's invert flag starts set for MONOCHROME1, so the defaults need no
+// further flip; toggling invert away from the photometric default is exactly
+// the case that needs one more negation:
+//   M1 invert=on  (default): effective=false — pre-flipped samples, plain window
+//   M1 invert=off (toggled): effective=true  — flip back to the stored ramp
+//   M2 invert=off (default): effective=false — stored ramp, plain window
+//   M2 invert=on  (toggled): effective=true  — true negative of the ramp
+gray16_effective_negate :: proc(vp: ^Viewport_Window, frame: ^Cached_Frame) -> bool {
+	return vp.window.invert != (frame.info.photometric == .Monochrome1)
+}
+
 // gray16_probe_display maps a stored sample to the display byte the ext path
-// shows: the same math as lut_map on the u16 -> [0,1] sample scale, with the
-// sample-level MONOCHROME1 inversion applied first. Used by the hover probe
-// so its readout matches what the GPU draws.
+// shows, in reference (build_lut) semantics: window the stored sample, then
+// flip the byte when invert is set. That equals the GPU result under the
+// upload scheme above in both photometrics: the uploaded sample is
+// negated exactly when needed so that, with ext_params_gray's mirrored
+// centre on invert, map(65535-v, 65535-c) == 1 - map(v, c). Used by the
+// hover probe so its readout matches what the GPU draws.
 gray16_probe_display :: proc(vp: ^Viewport_Window, stored: i64) -> u8 {
-	v := f64(u16(stored))
-	if vp.window.invert do v = 65535.0 - v
-	w := max(vp.window.width, 1.0)
-	c := vp.window.center
-	y := ((v - (c - 0.5)) / (w - 1) + 0.5) * 255
-	if y <= 0 do return 0
-	if y >= 255 do return 255
-	return u8(y + 0.5)
+	y := lut_map(f64(u16(stored)), vp.window.center, vp.window.width)
+	if vp.window.invert do y = 255 - y
+	return y
 }
 
 // vp_ext_upload_gray uploads one Gray16 frame for viewport `vp` (slot `i`):
@@ -412,7 +430,8 @@ vp_ext_upload_gray :: proc(win: ^oui.Window, vp: ^Viewport_Window, frame: ^Cache
 		return false
 	}
 	src, ow, oh := orient_gray16(ext_scratch[i][:w*h*2], w, h,
-		vp.rotate, vp.flip_h, vp.flip_v, context.temp_allocator)
+		vp.rotate, vp.flip_h, vp.flip_v, gray16_effective_negate(vp, frame),
+		context.temp_allocator)
 	uw, uh := u32(ow), u32(oh)
 
 	if vp.gpu_ok && vp.gpu_is_gray && vp.gpu_w == uw && vp.gpu_h == uh {
@@ -484,7 +503,7 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	// Pane background: black image well, primary hairline on the active pane.
 	bg := [4]f32{0, 0, 0, 1}
 	bd := [4]f32{0.27, 0.29, 0.34, 1} // the inactive pane's frame grey
-	if is_active do bd = {0.30, 0.55, 0.95, 1}
+	if is_active do bd = {0.38, 0.68, 1.0, 1}
 
 	gray_ok := frame != nil && gray16_eligible(frame)
 	flags := oui.Box_Flags{.Clickable, .Clip, .Draw_Bg, .Draw_Border}
@@ -509,7 +528,7 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	opts.salt = uintptr(700 + i)
 	opts.flags = flags
 	opts.size_spec = {oui.SIZE_FILL, oui.SIZE_FILL}
-	opts.style = {bg_color = bg, border_color = bd, border_width = is_active ? f32(2) : f32(1)}
+	opts.style = {bg_color = bg, border_color = bd, border_width = is_active ? f32(3) : f32(1)}
 	opts.ext_srv = vp.gpu_ok ? vp.gpu_img.srv : nil
 	opts.ext_size = {f32(vp.gpu_w), f32(vp.gpu_h)}
 	opts.ext_params = params
@@ -655,6 +674,107 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 		vp.pan.y = g.pan_base.y + (my - g.pan_from.y)
 	}
 
+	// Measurement tools (ported from the old painter's click handling):
+	// the toolbar arms s.tool, Shift+Left is the legacy length chord and
+	// Ctrl+Shift+Left the legacy angle chord. Length completes on the
+	// second click (click-click) or on release after a drag (the old
+	// drag; a plain click's release at the first point has zero extent
+	// and simply stays armed for the second click). Angle takes three
+	// clicks via angle_click. Committed drawings join vp.annotations,
+	// which the overlay below draws. wl_press_wanted already refuses to
+	// start a W/L drag while a tool is armed, so the left button is
+	// solely the tool's here.
+	if frame != nil {
+		tool_bounds := Rect{rect[0], rect[1], rw, rh}
+		tool_pt, tool_ok := [2]f64{0, 0}, false
+		if in_box {
+			if ix, iy, ok := canvas_point_to_image(vp, tool_bounds, {mx, my}); ok {
+				tool_pt = {f64(ix) + 0.5, f64(iy) + 0.5}
+				tool_ok = true
+				vp.angle.hover = tool_pt
+				vp.angle.hover_valid = true
+				g.cursor_image = tool_pt
+				g.cursor_valid = true
+			} else {
+				vp.angle.hover_valid = false
+			}
+		} else {
+			vp.angle.hover_valid = false
+		}
+
+		shift := .Shift in cx.win.press_mods
+		ctrl := .Ctrl in cx.win.press_mods
+		// resp.pressed is level-triggered (pressed && capture), not an
+		// edge — a held button would re-fire every frame and spend all
+		// three angle clicks (or both length clicks) on one press. Take
+		// the true press edge from the raw mouse events, like pan does.
+		left_edge := false
+		for k in 0 ..< cx.input.mouse_event_count {
+			ev := &cx.input.mouse_events[k]
+			if ev.button == .Left && ev.down {
+				left_edge = true
+				break
+			}
+		}
+		if tool_ok && angle_press_wanted(s.tool, left_edge, shift, ctrl) {
+			if angle_click(&vp.angle, tool_pt) {
+				annotations_add(&vp.annotations, Annotation{
+					kind = .Angle,
+					a = vp.angle.a,
+					b = vp.angle.b,
+					c = vp.angle.c,
+					deg = vp.angle.deg,
+				})
+				angle_reset(&vp.angle)
+			}
+		} else if tool_ok && measure_press_wanted(s.tool, left_edge, shift && !ctrl) {
+			if vp.measure.active {
+				// Second click: the length is fixed at
+				// this point.
+				vp.measure.to = tool_pt
+				vp.measure.value, vp.measure.unit = measure_distance(
+					vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
+				if measure_label_wanted(vp.measure.value, vp.measure.unit) {
+					annotations_add(&vp.annotations, Annotation{
+						kind = .Length,
+						value = vp.measure.value,
+						unit = vp.measure.unit,
+						from = vp.measure.from,
+						to = vp.measure.to,
+					})
+				}
+				vp.measure = Measurement{}
+			} else {
+				vp.measure = Measurement{
+					active = true,
+					from = tool_pt,
+					to = tool_pt,
+				}
+			}
+		}
+		// Length drag follow + release commit (the old painter's drag):
+		// while the button is held the endpoint tracks the pointer; a
+		// release with extent commits, a release at the first point
+		// (a click) leaves the tool armed for the second click above.
+		if vp.measure.active && .Left in cx.input.buttons_down && tool_ok {
+			vp.measure.to = tool_pt
+			vp.measure.shown = true
+			vp.measure.value, vp.measure.unit = measure_distance(
+				vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
+		}
+		if vp.measure.active && !(.Left in cx.input.buttons_down) &&
+		   measure_label_wanted(vp.measure.value, vp.measure.unit) {
+			annotations_add(&vp.annotations, Annotation{
+				kind = .Length,
+				value = vp.measure.value,
+				unit = vp.measure.unit,
+				from = vp.measure.from,
+				to = vp.measure.to,
+			})
+			vp.measure = Measurement{}
+		}
+	}
+
 	// Hud: file name and W/L readout as floating labels over the pane.
 	// (P5 will replace this with the themed HUD; the text content matches
 	// the old painter so the operator can verify the migration.)
@@ -698,7 +818,11 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 		bounds := Rect{rect[0], rect[1], rw, rh}
 		to_canvas :: proc(vp: ^Viewport_Window, b: Rect, pt: [2]f64) -> [2]f32 {
 			p := image_point_to_canvas(vp, b, {f32(pt[0]) - 0.5, f32(pt[1]) - 0.5})
-			return p
+			// draw_line / floating leaves take PARENT-relative DIP, but
+			// image_point_to_canvas returns bounds-absolute coords (bounds
+			// origin = the pane's own rect origin); subtract it back so
+			// overlays land on this pane instead of a pane-offset too far.
+			return {p.x - b.x, p.y - b.y}
 		}
 		primary := [4]f32{0.30, 0.55, 0.95, 1}
 		warning := [4]f32{0.93, 0.79, 0.24, 1}
@@ -752,6 +876,21 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 			text := g.show_deg ? fmt.tprintf("%.1f°", g.deg) : "选第 2 点"
 			odu_measure_label(cx, text, {vertex.x + 8, vertex.y - 8}, warning)
 		}
+	}
+
+	// Pane border, redrawn ON TOP of the ext image: the box's own border
+	// (opts.style above) is part of the background prim, which the
+	// External_Gray16/RGBA image prim paints over — the active pane's
+	// highlight was under the image and invisible. Four line prims in
+	// pane-local DIP, inset by half the stroke so the stroke sits inside
+	// the pane edge; 3 DIP bright blue when active, 1 DIP grey otherwise.
+	if frame != nil && vp.gpu_ok {
+		bw := is_active ? f32(3) : f32(1)
+		hw := bw * 0.5
+		odui_core.draw_line(cx, {hw, hw}, {rw - hw, hw}, bw, bd)
+		odui_core.draw_line(cx, {rw - hw, hw}, {rw - hw, rh - hw}, bw, bd)
+		odui_core.draw_line(cx, {rw - hw, rh - hw}, {hw, rh - hw}, bw, bd)
+		odui_core.draw_line(cx, {hw, rh - hw}, {hw, hw}, bw, bd)
 	}
 
 }

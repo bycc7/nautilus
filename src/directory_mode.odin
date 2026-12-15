@@ -447,6 +447,25 @@ drain_pool :: proc(s: ^App_State) {
 			install_cached(s, stored, vp)
 		}
 	}
+
+	// A cached result can still miss its panel above: the pool dedupes by
+	// key, so a Current request for a frame already queued as a gen-0
+	// Prefetch (or queued under an older generation before a layout
+	// re-bind reset the flip seq) returns the OLD generation, which the
+	// gate rejects even though the frame the pane now wants is in cache.
+	// Re-show any viewport whose current entry is cached but not yet on
+	// its pane, so assigned panes display without waiting for a click.
+	if s.has_tree {
+		for vp in 0 ..< layout_count(s.layout) {
+			entry, ok := flip_current(&s.flips[vp])
+			if !ok || entry >= u32(len(s.tree.entries)) do continue
+			key := Frame_Key{file = s.tree.entries[entry].path, frame = 0}
+			if cur := s.vframes[vp]; cur != nil && cur.key == key do continue
+			if cached := frame_cache_peek(&s.cache, key); cached != nil {
+				install_cached(s, cached, vp)
+			}
+		}
+	}
 }
 
 // install_cached points viewport `vp` at a frame already in the cache.
