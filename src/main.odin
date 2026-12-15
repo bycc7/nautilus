@@ -261,12 +261,16 @@ odu_outline_rows :: proc(s: ^App_State, alloc := context.temp_allocator) -> []ou
 		}
 		// Frame rows have no label in the flat model; label them from the
 		// entry so the outline has text (visible rows only, one tprintf).
+		// Instance number plus file name: the old SOP-UID label ellipsised
+		// to an unreadable middle-out stub at sidebar width.
 		label := r.label
 		if r.kind == .Frame && r.entry < u32(len(s.tree.entries)) {
 			entry := &s.tree.entries[r.entry]
-			name := entry.sop_uid
-			if name == "" do name = base_name(entry.path)
-			label = fmt.tprintf("%d  %s", entry.pos + 1, middle_ellipsis(name, 26))
+			num := entry.instance
+			if num <= 0 do num = entry.pos + 1
+			name := base_name(entry.path)
+			if name == "" do name = entry.sop_uid
+			label = fmt.tprintf("%d  %s", num, middle_ellipsis(name, 26))
 		}
 		rows[i] = oui.Outline_Row{
 			label        = label,

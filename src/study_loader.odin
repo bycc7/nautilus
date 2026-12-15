@@ -177,6 +177,22 @@ trim_value :: proc(s: string) -> string {
 	return strings.trim(s, " \x00\t\r\n")
 }
 
+// gb18030_has_cjk reports whether raw decodes cleanly as GB18030 and the
+// result contains at least one CJK ideograph. Used to second-guess a
+// Latin-1 declaration: a genuine Latin-1 name ("José") almost never
+// decodes as clean GB18030 with CJK, while GBK bytes under a Latin-1
+// declaration always do.
+gb18030_has_cjk :: proc(raw: []u8) -> bool {
+	buf := make([]u8, len(raw) * 2 + 8, context.temp_allocator)
+	n, ok := d.gb18030_to_utf8(buf, raw)
+	if !ok do return false
+	s := string(buf[:n])
+	for _, r in s {
+		if r >= 0x4E00 && r <= 0x9FFF do return true
+	}
+	return false
+}
+
 // text_utf8 returns a text element as UTF-8. `value_text` hands back the
 // raw bytes, so a GB18030 patient name or series description would reach
 // the UI as invalid UTF-8 (mojibake). The declared charset is honoured;
@@ -187,7 +203,16 @@ text_utf8 :: proc(doc: ^d.Document, e: d.Element) -> string {
 	if utf8.valid_string(string(raw)) do return trim_value(string(raw))
 
 	buf := make([]u8, len(raw) * 2 + 8, context.temp_allocator)
-	if n := d.text_to_utf8(doc, e, buf); n >= 0 do return trim_value(string(buf[:n]))
+	if n := d.text_to_utf8(doc, e, buf); n >= 0 {
+		// Some PACS declare ISO-IR 100 (Latin-1) but write GBK bytes.
+		// Latin-1 decoding never fails, so the mojibake ("ÖÆÊ¬...") would
+		// otherwise ship as-is. When the raw bytes decode cleanly as
+		// GB18030 and yield CJK, the GBK reading is the user's name.
+		if d.document_charset(doc) == .Latin1 && gb18030_has_cjk(raw) {
+			if m, dok := d.gb18030_to_utf8(buf, raw); dok do return trim_value(string(buf[:m]))
+		}
+		return trim_value(string(buf[:n]))
+	}
 	// Undeclared high bytes are GBK in practice for Chinese PACS. Only
 	// guess that when nothing else was declared; an unsupported declared
 	// charset (ISO 2022 extended sets) must not be misread as GBK.
