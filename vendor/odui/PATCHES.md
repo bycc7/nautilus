@@ -30,3 +30,7 @@ P3 注意：本审计不覆盖 P1 场景 B 发现的 `gpu_update_texture` 全量
 - 文件：`core/outline.odin`（chevron 热区）
 - 问题：折叠箭头热区 16×16 DIP，真实鼠标难点中；患者/检查层箭头点了无反应（Nautilus 侧已实现三层折叠）。
 - 补丁：chevron 框放大到 24×24 DIP，图标 12→14。
+- 文件：`core/outline.odin`（tree cell 左 padding，`outline_table` 的 `outline-tree-cell` push）
+- 问题：depth=0 患者行 label 起点 = 左 padding 10 DIP + 24 DIP chevron 框，整体偏右（操作者反馈顶层行距左界太远）；各层级高度差只由 `indent_dip*depth` 决定，与该 padding 无关。
+- 补丁：tree cell 左 padding 10 → 4 DIP（`padding = {4, 6, 10, 6}`），各层级等量左移；不改 `indent_dip`、chevron 尺寸（24 DIP）与行高。
+- 验收：`odin build src -o:speed -subsystem:windows -out:nautilus-viewer.exe -collection:odui=vendor/odui/src` 退出 0；`--capture` 目录模式（`D:\Odin\corpus_clin`）可渲染，患者行较 10 DIP 基线左移 6 DIP。

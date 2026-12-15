@@ -678,7 +678,11 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 			flags = {.Floating, .Draw_Text},
 			size_spec = {odui_core.size_text(), odui_core.size_text()},
 			float_anchor = .Parent_Bottom_Left,
-			float_offset = {pad, f32(-20)},
+			// Bottom anchors subtract the offset (vendor layout: y0 =
+			// parent_bottom - h - offset_y), so +8 puts the box 8 DIP
+			// above the pane's bottom edge. -20 here hung the HUD below
+			// the pane, over the status bar.
+			float_offset = {pad, f32(8)},
 			style = {text_color = {0.55, 0.58, 0.64, 1}, font_size_dip = f32(12)},
 			text = hud,
 		})

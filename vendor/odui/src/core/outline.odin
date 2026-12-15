@@ -220,7 +220,10 @@ outline_table :: proc(
 			salt        = 0,
 			layout_axis = .Horizontal,
 			size_spec   = {size_fixed(widths[0]), SIZE_GROW},
-			padding     = {10, 6, 10, 6},
+			// Nautilus patch: left padding 10 -> 4 DIP - the depth-0 patient
+			// row started too far right (10 + 24 chevron); hierarchy still
+			// comes from indent_dip*depth, indent/chevron size unchanged.
+			padding     = {4, 6, 10, 6},
 			gap         = 4,
 			align       = .Center,
 			flags       = {.Clip},

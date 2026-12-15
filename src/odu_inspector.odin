@@ -424,10 +424,11 @@ insp_text_cell :: proc(cx: ^oui.Context, weight, floor: f32, label: string, colo
 }
 
 // odu_inspector_divider is the draggable splitter on the inspector's LEFT
-// edge. Same shape as odu_divider, but the panel hangs off the right edge,
-// so dragging left widens it: the delta is negated. Width math stays in
-// ui_inspector.odin (inspector_width_for_drag) so the tested model is the
-// only place the clamp lives.
+// edge. Same shape as odu_divider, but the panel hangs off the right edge:
+// inspector_width_for_drag already subtracts its delta, so the raw mouse
+// dx (negative when moving left) widens the panel — negating it here
+// made the divider run opposite the pointer. Width math stays in
+// ui_inspector.odin so the tested model is the only place the clamp lives.
 @(private)
 odu_insp_drag: struct {
 	active:  bool,
@@ -449,7 +450,9 @@ odu_inspector_divider :: proc(cx: ^oui.Context, s: ^App_State) {
 
 	resp := oui.response_of(cx, b.id)
 	if resp.hovered do odui_core.request_cursor(cx, .Resize_EW)
-	if resp.pressed {
+	// resp.pressed is level-triggered (true every held frame), so latch
+	// the origin once; re-latching each frame makes dx always zero.
+	if resp.pressed && !odu_insp_drag.active {
 		odu_insp_drag.active = true
 		odu_insp_drag.start_w = inspector_width_of(s^)
 		odu_insp_drag.from_x = cx.input.mouse_pos[0]
@@ -457,7 +460,7 @@ odu_inspector_divider :: proc(cx: ^oui.Context, s: ^App_State) {
 	if odu_insp_drag.active && cx.win.pointer_capture == b.id {
 		dx := cx.input.mouse_pos[0] - odu_insp_drag.from_x
 		ns := s^
-		ns.inspector_w = inspector_width_for_drag(odu_insp_drag.start_w, -dx)
+		ns.inspector_w = inspector_width_for_drag(odu_insp_drag.start_w, dx)
 		s.inspector_w = ns.inspector_w
 	}
 	if odu_insp_drag.active && !(.Left in cx.input.buttons_down) {

@@ -154,24 +154,30 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 		odui_core.request_cursor(cx, vertical ? .Resize_EW : .Resize_NS)
 	}
 	captured := cx.win.pointer_capture == b.id
-	if resp.pressed {
+	// resp.pressed is level- (capture && Left down), not an edge: it stays
+	// true every held frame. Latch the drag origin once, or the delta
+	// below is recomputed from the current pointer each frame and is
+	// always zero — the divider then cannot move at all.
+	if resp.pressed && !odu_split_drag.active {
 		odu_split_drag.active = true
 		odu_split_drag.vertical = vertical
-		odu_split_drag.start_w = odu_sidebar_width_of()
+		odu_split_drag.start_w = vertical ? odu_sidebar_width_of() :
+			(odu_grid_h_state > 0 ? odu_grid_h_state : ODU_GRID_H_DEFAULT)
 		odu_split_drag.from_x = cx.input.mouse_pos[0]
 		odu_split_drag.from_y = cx.input.mouse_pos[1]
 	}
 	if odu_split_drag.active && odu_split_drag.vertical == vertical && captured {
+		// mouse_pos is in physical px; pane sizes are DIP.
+		dpi := max(cx.dpi_scale, 0.01)
 		if vertical {
 			// The divider sits on the sidebar's RIGHT edge: dragging right
-			// widens it. DIP, so no scale conversion.
+			// widens it.
 			odu_sidebar_w_state = clamp(
-				odu_split_drag.start_w + (cx.input.mouse_pos[0] - odu_split_drag.from_x),
+				odu_split_drag.start_w + (cx.input.mouse_pos[0] - odu_split_drag.from_x) / dpi,
 				ODU_SIDEBAR_MIN, ODU_SIDEBAR_MAX)
 		} else {
-			h := odu_grid_h_state > 0 ? odu_grid_h_state : ODU_GRID_H_DEFAULT
 			odu_grid_h_state = clamp(
-				h + (cx.input.mouse_pos[1] - odu_split_drag.from_y),
+				odu_split_drag.start_w + (cx.input.mouse_pos[1] - odu_split_drag.from_y) / dpi,
 				ODU_GRID_H_MIN, 10000)
 		}
 	}
@@ -237,7 +243,18 @@ odu_status_bar :: proc(cx: ^oui.Context, s: ^App_State) {
 	}
 	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(22)}, gap = 8,
 	                pad = {8, 3, 8, 3}, bg = cx.theme.colors.surface}) {
-		oui.label(cx, text, .Caption)
+		// Grow cell first: max_lines = 1 only elides against a real
+		// assigned width (same pattern as insp_text_cell); a bare label
+		// sizes to its intrinsic text and overflows the row.
+		if b := odui_core.push_box(cx, {
+			label       = "status-text-cell",
+			layout_axis = .Horizontal,
+			size_spec   = {odui_core.size_grow(1, 0), oui.SIZE_FILL},
+			align       = .Center,
+		}); b != nil {
+			oui.text(cx, text, {role = .Caption, max_lines = 1})
+			odui_core.pop_box(cx)
+		}
 	}
 }
 
@@ -314,10 +331,9 @@ odu_sidebar_view :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State) {
 		// Double click on a frame row flips straight to that image.
 		if res.double_clicked_row >= 0 && res.double_clicked_row < len(s.rows) {
 			odu_send(s, Msg{kind = .Select_Row, row = res.double_clicked_row})
-		} else if res.clicked_row >= 0 && res.clicked_row < len(s.rows) &&
-		          s.rows[res.clicked_row].kind != .Frame {
-			// Single click on a header selects/shows; frame rows wait for
-			// the double click so paging through thumbnails stays cheap.
+		} else if res.clicked_row >= 0 && res.clicked_row < len(s.rows) {
+			// Single click selects/shows every row kind, frames included
+			// (select_row handles .Frame via show_entry).
 			odu_send(s, Msg{kind = .Select_Row, row = res.clicked_row})
 		}
 	}
