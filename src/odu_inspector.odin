@@ -1,0 +1,467 @@
+package nautilus
+
+// odu inspector pane (P6 follow-up): the right-hand Tag inspector and the
+// decode-diagnostics tab, rebuilt on odui boxes. The model layer in
+// ui_inspector.odin (row extraction, filtering, diagnostics, width math) is
+// unchanged and stays the single source of truth; this file only paints it.
+//
+// Layout per design g1-a: a two-tab strip, then for Tags a search field and
+// the four-column tag table inside a virtual list; for Diagnostics the
+// timing waterfall, the Pixel_Info grid and the fragment table.
+
+import "core:fmt"
+import "core:strings"
+import "core:time"
+import d "../vendor/dicom"
+import odui_core "odui:core"
+import oui "odui:ui"
+
+// INSP_ID_BASE is the inspector's salt range. The old skald view used
+// 0x7A00 for rows and 0x7A99 for the search field; both stay clear of the
+// toolbar (0x7B00) and the remote dialog (0x7C00).
+INSP_ID_BASE :: 0x7A00
+INSP_ID_SEARCH :: 0x7A99
+
+// Inspector_Snapshot is the frame-arena copy the deferred row builder reads.
+// It is the same struct the skald view used, so the tests that build one
+// still compile.
+Inspector_Snapshot :: struct {
+	rows:     []Tag_Row,
+	filtered: []int,
+	diag:     Diagnostic,
+	has_diag: bool,
+	query:    string,
+	selected: int,
+	// visible is the flattened list the virtual list renders: filtered rows
+	// with the children of expanded sequences inlined.
+	visible: []Tag_Vis_Row,
+	// expanded mirrors Inspector_State.expanded so the painter can pick the
+	// chevron direction.
+	expanded: []bool,
+}
+
+// odu_inspector_view paints the pane. It is called from the root view's
+// body row, after the layout grid, so the panel sits on the right.
+odu_inspector_view :: proc(cx: ^oui.Context, s: ^App_State) {
+	if !s.inspector.open do return
+
+	width := inspector_width_of(s^)
+	panel_bg := odui_core.rgb(0x0E121A) // own surface tint: chrome, not viewport
+	if oui.col(cx, {size = {odui_core.size_fixed(width), oui.fill(1)},
+	                bg = panel_bg}) {
+		odu_inspector_tabs(cx, s)
+		switch s.inspector.active_tab {
+		case .Tags:        odu_inspector_tags(cx, s)
+		case .Diagnostics: odu_inspector_diagnostics(cx, s)
+		}
+	}
+}
+
+// odu_inspector_tabs is the g4-a tab strip (DICOM Tags | 解码诊断), with the
+// 2 DIP active underline the skald view drew. Hand-built instead of
+// tabs_base: the base draws no label text without a draw callback, and two
+// tabs do not need its roving-tabindex machinery.
+odu_inspector_tabs :: proc(cx: ^oui.Context, s: ^App_State) {
+	labels := [2]string{
+		fmt.tprintf("DICOM Tags (%d)", len(s.inspector.filtered)),
+		"解码诊断",
+	}
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(30)}, gap = 0}) {
+		for label, i in labels {
+			is_active := int(s.inspector.active_tab) == i
+			opts: odui_core.Box_Options
+			opts.label = "insp-tab"
+			opts.salt = 0x7A10 + uintptr(i)
+			opts.layout_axis = .Vertical
+			opts.size_spec = {odui_core.size_grow(1, 0), odui_core.size_fixed(30)}
+			opts.flags = {.Clickable}
+			if is_active {
+				opts.flags += {.Draw_Bg}
+				opts.style.bg_color = cx.theme.colors.surface
+			}
+			tab := odui_core.push_box(cx, opts)
+			if tab == nil do continue
+			col := cx.theme.colors.fg_muted
+			if is_active do col = cx.theme.colors.fg
+			if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(28)},
+			                align = .Center, justify = .Center}) {
+				oui.text(cx, label, {role = .Caption, color = col, max_lines = 1})
+			}
+			// 2 DIP active underline, as in g1-a.
+			uline_opts: odui_core.Box_Options
+			uline_opts.label = "insp-tab-underline"
+			uline_opts.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(2)}
+			if is_active {
+				uline_opts.flags = {.Draw_Bg}
+				uline_opts.style.bg_color = cx.theme.colors.primary
+			}
+			odui_core.push_box(cx, uline_opts)
+			odui_core.pop_box(cx)
+			resp := oui.response_of(cx, tab.id)
+			odui_core.pop_box(cx)
+			if resp.clicked {
+				odu_send(s, Msg{kind = .Set_Inspector_Tab, row = i})
+			}
+		}
+	}
+}
+
+// odu_inspector_tags paints the search field, the copy toast, the column
+// header and the virtualised row list.
+odu_inspector_tags :: proc(cx: ^oui.Context, s: ^App_State) {
+	// The row builder runs after this proc returns, so it reads a snapshot.
+	// Rows and filtered indices are copied because update may free the old
+	// backing arrays in the same frame.
+	snap := new(Inspector_Snapshot, context.temp_allocator)
+	rows_copy := make([]Tag_Row, len(s.inspector.rows), context.temp_allocator)
+	copy(rows_copy, s.inspector.rows)
+	filt_copy := make([]int, len(s.inspector.filtered), context.temp_allocator)
+	copy(filt_copy, s.inspector.filtered)
+	snap^ = Inspector_Snapshot{
+		rows     = rows_copy,
+		filtered = filt_copy,
+		diag     = s.inspector.diag,
+		has_diag = s.inspector.has_diag,
+		query    = s.inspector.query,
+		selected = s.inspector.selected_row,
+		visible  = visible_filtered(s.inspector.rows, s.inspector.filtered,
+			s.inspector.expanded[:]),
+		expanded = s.inspector.expanded[:],
+	}
+
+	// Search field. odui's text_input owns its own buffer; the app's query
+	// string is the model, so a change parks an Inspector_Query Msg the way
+	// the skald on_query callback did.
+	search := odui_core.text_input(cx, s.inspector.query, "insp-search", INSP_ID_SEARCH,
+		inspector_width_of(s^) - 8, "搜索 Tag / 关键字 / 值")
+	if search.changed {
+		queue_inspector_query(search.buffer)
+		odu_send(s, Msg{kind = .Inspector_Query})
+	}
+
+	// Copy confirmation: a tinted chip that fades after 2 s.
+	now_ms := time.tick_now()._nsec / 1_000_000
+	if s.inspector.toast != "" && toast_is_fresh(now_ms, s.inspector.toast_ms) {
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(22)}, gap = 0,
+		                pad = {4, 2, 4, 2}, align = .Center}) {
+			oui.text(cx, fmt.tprintf("✓  %s", s.inspector.toast),
+				{role = .Caption, color = cx.theme.colors.success})
+		}
+	}
+
+	// Header and rows share one spec: flex weights plus floors. The rows sit
+	// inside the virtual list, which reserves a scrollbar gutter, so the
+	// header carries the same spacer and the columns cannot drift.
+	spec, mins := tag_column_spec()
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(22)}, gap = TAG_CELL_GAP,
+	                pad = {4, 0, 4, 0}, align = .Center}) {
+		insp_col(cx, spec.tag, mins.tag, "TAG")
+		insp_col(cx, spec.vr, mins.vr, "VR")
+		insp_col(cx, spec.keyword, 0, "KEYWORD")
+		insp_col(cx, spec.value, 0, "VALUE")
+		insp_spacer(cx, TAG_SCROLLBAR_GUTTER)
+	}
+
+	if len(snap.visible) == 0 {
+		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center}) {
+			oui.label(cx, "无匹配 Tag", .Muted)
+		}
+		return
+	}
+
+	// Virtualised rows: only [first, first+count) are built each frame.
+	// `vlist` is @deferred_in_out, so end_vlist runs at block exit; calling
+	// it by hand pops one box too many and eats the rows.
+	vopts := oui.VList_Opts{overscan = 8, salt = 0x7A20}
+	if view, ok := oui.vlist(cx, len(snap.visible), 24, vopts); ok {
+		// A shrinking row count can leave `first` past the end for a frame.
+		count := min(view.count, max(0, len(snap.visible) - view.first))
+		for i in 0 ..< count {
+			odu_inspector_row(cx, snap, view.first + i)
+		}
+	}
+}
+
+// odu_inspector_row paints one tag line: highlight, disclosure, four cells.
+odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
+	if snap == nil || i >= len(snap.visible) do return
+	idx := snap.visible[i].row
+	if idx >= len(snap.rows) do return
+	r := snap.rows[idx]
+
+	row_opts := odui_core.Box_Options{
+		label       = "insp-row",
+		salt        = INSP_ID_BASE + uintptr(i),
+		flags       = {.Clickable, .Draw_Bg},
+		layout_axis = .Horizontal,
+		size_spec   = {oui.SIZE_FILL, odui_core.size_fixed(24)},
+		padding     = {4, 0, 4, 0},
+		gap         = TAG_CELL_GAP,
+		align       = .Center,
+	}
+	row_box := odui_core.push_box(cx, row_opts)
+	if row_box == nil do return
+	defer odui_core.pop_box(cx)
+
+	resp := oui.response_of(cx, row_box.id)
+	hl := tag_row_highlight(i, resp.hovered, snap.selected, idx)
+	switch hl {
+	case .Selected:
+		row_box.style.bg_color = odui_core.color_with_alpha(cx.theme.colors.selection, 0.8)
+		row_box.style.bg_color[3] *= 0.8
+	case .Hover:
+		row_box.style.bg_color = cx.theme.colors.elevated
+	case .Zebra:
+		row_box.style.bg_color = cx.theme.colors.surface
+		row_box.style.bg_color[3] *= 0.35
+	case .None:
+	}
+
+	// The VR column carries meaning through colour: numeric, text, binary,
+	// sequence. Reading the letters is then optional.
+	vr_color := cx.theme.colors.fg_muted
+	switch vr_tone(r.vr_kind) {
+	case .Numeric:  vr_color = cx.theme.colors.warning
+	case .Text:     vr_color = cx.theme.colors.fg
+	case .Binary:   vr_color = cx.theme.colors.border
+	case .Sequence: vr_color = cx.theme.colors.primary
+	}
+
+	// A sequence row gets a chevron; children get a guide so the tree shape
+	// is legible without relying on indentation alone.
+	indent := f32(14) * f32(r.depth)
+	if indent > 0 do insp_spacer(cx, indent)
+	if row_shows_disclosure(r) {
+		mark := (idx < len(snap.expanded) && snap.expanded[idx]) ? "▾" : "▸"
+		oui.text(cx, mark, {role = .Caption, color = cx.theme.colors.primary})
+	} else if r.depth > 0 {
+		oui.text(cx, "└", {role = .Caption, color = cx.theme.colors.border})
+	}
+
+	spec, mins := tag_column_spec()
+	tag_label := fmt.tprintf("%04X,%04X", u16(r.tag >> 16), u16(r.tag & 0xFFFF))
+
+	// Cells stretch to their flex slot so the ellipsis has a real width to
+	// elide against. max_lines = 1 is the single-line ellipsis mode.
+	value_text := display_value(r.value)
+	value_color := cx.theme.colors.fg
+	if value_text == "—" do value_color = cx.theme.colors.border
+
+	insp_text_cell(cx, spec.tag, mins.tag, tag_label, cx.theme.colors.primary)
+	insp_text_cell(cx, spec.vr, mins.vr, r.vr, vr_color)
+	insp_text_cell(cx, spec.keyword, 0, r.keyword, cx.theme.colors.fg_muted)
+	insp_text_cell(cx, spec.value, 0, value_text, value_color)
+
+	// Every press reaches update as a Msg; update turns two presses on the
+	// same row within 500 ms into a copy.
+	if resp.clicked {
+		odu_send(g_start_ptr, Msg{kind = .Tag_Row_Click, row = idx})
+	}
+}
+
+// odu_inspector_diagnostics paints the g4-a decode tab: the timing
+// waterfall, the Pixel_Info grid and the fragment table.
+odu_inspector_diagnostics :: proc(cx: ^oui.Context, s: ^App_State) {
+	if !s.inspector.has_diag {
+		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center}) {
+			oui.label(cx, "尚未加载帧", .Muted)
+		}
+		return
+	}
+	dg := s.inspector.diag
+
+	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 6,
+	                pad = {6, 6, 6, 6}}) {
+
+	// 1. Timing waterfall: one bar per stage, width proportional to its share
+	// of the frame total.
+	total := dg.open_ms + dg.decode_ms + dg.lut_ms
+	odu_inspector_card_title(cx, "单帧管线耗时", fmt.tprintf("%.1f ms", total))
+	stages := waterfall_stages(dg)
+	for stage in stages {
+		bar := cx.theme.colors.success
+		if stage.frac > 0.5 do bar = cx.theme.colors.warning
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(16)}, gap = 6,
+		                align = .Center}) {
+			if oui.col(cx, {size = {odui_core.size_fixed(84), oui.SIZE_FILL}}) {
+				oui.text(cx, stage.label, {role = .Caption})
+			}
+			bar_box := oui.flex(cx, max(stage.frac, 0.01))
+			if bar_box != nil {
+				bar_box.flags += {.Draw_Bg}
+				bar_box.style.bg_color = bar
+				bar_box.style.corner_radii = {3, 3, 3, 3}
+			}
+			if oui.col(cx, {size = {odui_core.size_fixed(68), oui.SIZE_FILL},
+			                align = .End}) {
+				oui.text(cx, fmt.tprintf("%.2f ms", stage.ms), {role = .Caption})
+			}
+		}
+	}
+
+	// 2. Pixel_Info / encoding grid.
+	info := dg.info
+	odu_inspector_card_title(cx, "Pixel_Info & 编码", dg.transfer_syntax)
+	odu_inspector_kv_row(cx,
+		"尺寸 (C × R × F)", fmt.tprintf("%d × %d × %d", info.cols, info.rows, info.frames),
+		"光度解释", fmt.tprintf("%v", info.photometric))
+	odu_inspector_kv_row(cx,
+		"位深 (分配/存储/高位)",
+		fmt.tprintf("%d / %d / %d", info.bits_allocated, info.bits_stored, info.high_bit),
+		"像素表示", info.signed ? "有符号" : "无符号")
+	odu_inspector_kv_row(cx,
+		"帧字节", fmt.tprintf("%s B", group_digits(u32(dg.frame_bytes))),
+		"文件大小", fmt.tprintf("%s B", group_digits(u32(dg.filesize))))
+
+	// 3. Fragment table, capped at 8 rows plus an elision marker.
+	odu_inspector_card_title(cx, "封装码流分片", fmt.tprintf("%d 个", dg.fragments))
+	frag_rows := fragment_rows(dg.frag_list, 8)
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(16)}, gap = 6,
+	                align = .Center}) {
+		if oui.col(cx, {size = {odui_core.size_fixed(26), oui.SIZE_FILL}}) {
+			oui.text(cx, "#", {role = .Caption})
+		}
+		if oui.col(cx, {size = {odui_core.size_fixed(68), oui.SIZE_FILL}}) {
+			oui.text(cx, "OFFSET", {role = .Caption})
+		}
+		if oui.col(cx, {size = {odui_core.size_fixed(76), oui.SIZE_FILL}}) {
+			oui.text(cx, "LENGTH", {role = .Caption})
+		}
+		if oui.flex(cx, 1) != nil {
+			oui.text(cx, "ROLE", {role = .Caption})
+		}
+	}
+	for fr in frag_rows {
+		role_color := cx.theme.colors.fg_muted
+		if strings.contains(fr.role, "省略") do role_color = cx.theme.colors.warning
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(16)}, gap = 6,
+		                align = .Center}) {
+			if oui.col(cx, {size = {odui_core.size_fixed(26), oui.SIZE_FILL}}) {
+				oui.text(cx, fr.index, {role = .Caption})
+			}
+			if oui.col(cx, {size = {odui_core.size_fixed(68), oui.SIZE_FILL}}) {
+				oui.text(cx, fr.offset, {role = .Caption, color = cx.theme.colors.primary})
+			}
+			if oui.col(cx, {size = {odui_core.size_fixed(76), oui.SIZE_FILL}}) {
+				oui.text(cx, fr.length, {role = .Caption})
+			}
+			if oui.flex(cx, 1) != nil {
+				oui.text(cx, fr.role, {role = .Caption, color = role_color, max_lines = 1})
+			}
+		}
+	}
+	}
+}
+
+// odu_inspector_card_title is the left label / right accent value line that
+// opens each diagnostics card.
+odu_inspector_card_title :: proc(cx: ^oui.Context, left, right: string) {
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(18)}, gap = 6,
+	                align = .Center}) {
+		oui.text(cx, left, {role = .Caption})
+		oui.flex(cx, 1)
+		oui.text(cx, right, {role = .Caption, color = cx.theme.colors.primary})
+	}
+}
+
+// odu_inspector_kv_row is one two-pair row of the Pixel_Info grid.
+odu_inspector_kv_row :: proc(cx: ^oui.Context, k1, v1, k2, v2: string) {
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(30)}, gap = 10,
+	                align = .Start}) {
+	if oui.col(cx, {size = {oui.fill(1), oui.SIZE_FILL}, gap = 1}) {
+		oui.text(cx, k1, {role = .Caption})
+		oui.text(cx, v1, {role = .Caption, max_lines = 1})
+	}
+		if oui.col(cx, {size = {oui.fill(1), oui.SIZE_FILL}, gap = 1}) {
+			oui.text(cx, k2, {role = .Caption})
+			oui.text(cx, v2, {role = .Caption, max_lines = 1})
+		}
+	}
+}
+
+// ---------------------------------------------------------------- helpers
+//
+// odui's `flex` returns a bare leaf box with a Grow size and takes no
+// minimum, so a column that needs a floor or a label inside it is a plain
+// push_box with size_grow(weight, min_dip). These three keep the table and
+// the row builder readable.
+
+@(private)
+insp_spacer :: proc(cx: ^oui.Context, w: f32) {
+	odui_core.push_box(cx, {
+		label     = "insp-spacer",
+		size_spec = {odui_core.size_fixed(w), oui.SIZE_FILL},
+	})
+	odui_core.pop_box(cx)
+}
+
+@(private)
+insp_col :: proc(cx: ^oui.Context, weight, floor: f32, label: string) {
+	if b := odui_core.push_box(cx, {
+		label     = "insp-head",
+		layout_axis = .Horizontal,
+		size_spec = {odui_core.size_grow(weight, floor), oui.SIZE_FILL},
+		align     = .Center,
+	}); b != nil {
+		oui.text(cx, label, {role = .Caption, max_lines = 1})
+		odui_core.pop_box(cx)
+	}
+}
+
+// insp_text_cell is one stretched table cell: the Grow spec gives the text a
+// real assigned width, which is what lets max_lines = 1 elide.
+@(private)
+insp_text_cell :: proc(cx: ^oui.Context, weight, floor: f32, label: string, color: [4]f32) {
+	if b := odui_core.push_box(cx, {
+		label       = "insp-cell",
+		layout_axis = .Horizontal,
+		size_spec   = {odui_core.size_grow(weight, floor), oui.SIZE_FILL},
+		align       = .Center,
+	}); b != nil {
+		oui.text(cx, label, {role = .Caption, color = color, max_lines = 1})
+		odui_core.pop_box(cx)
+	}
+}
+
+// odu_inspector_divider is the draggable splitter on the inspector's LEFT
+// edge. Same shape as odu_divider, but the panel hangs off the right edge,
+// so dragging left widens it: the delta is negated. Width math stays in
+// ui_inspector.odin (inspector_width_for_drag) so the tested model is the
+// only place the clamp lives.
+@(private)
+odu_insp_drag: struct {
+	active:  bool,
+	start_w: f32,
+	from_x:  f32,
+}
+
+odu_inspector_divider :: proc(cx: ^oui.Context, s: ^App_State) {
+	opts: odui_core.Box_Options
+	opts.label = "inspector-divider"
+	opts.salt = 0x7A30
+	opts.flags = {.Clickable, .Draw_Bg}
+	opts.size_spec = {odui_core.size_fixed(5), oui.SIZE_FILL}
+	opts.cursor = .Resize_EW
+	opts.style = {bg_color = cx.theme.colors.border}
+	b := odui_core.push_box(cx, opts)
+	if b == nil do return
+	defer odui_core.pop_box(cx)
+
+	resp := oui.response_of(cx, b.id)
+	if resp.hovered do odui_core.request_cursor(cx, .Resize_EW)
+	if resp.pressed {
+		odu_insp_drag.active = true
+		odu_insp_drag.start_w = inspector_width_of(s^)
+		odu_insp_drag.from_x = cx.input.mouse_pos[0]
+	}
+	if odu_insp_drag.active && cx.win.pointer_capture == b.id {
+		dx := cx.input.mouse_pos[0] - odu_insp_drag.from_x
+		ns := s^
+		ns.inspector_w = inspector_width_for_drag(odu_insp_drag.start_w, -dx)
+		s.inspector_w = ns.inspector_w
+	}
+	if odu_insp_drag.active && !(.Left in cx.input.buttons_down) {
+		odu_insp_drag.active = false
+	}
+}
+

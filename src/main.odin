@@ -11,10 +11,13 @@ import "core:c"
 import "core:sync"
 import win32 "core:sys/windows"
 import "core:strings"
+import "core:strconv"
 import d "../vendor/dicom"
 import app "odui:app"
 import oui "odui:ui"
 import odui_core "odui:core"
+import odui_base "odui:base"
+import odui_gpu "odui:gpu/d3d11"
 
 // odui_root_view is the window: sidebar + viewport grid + status bar, built
 // with odui boxes. Single-file mode shows the frame in vp0 (the active
@@ -67,6 +70,9 @@ odui_root_view :: proc(cx: ^oui.Context, data: rawptr) {
 	// drain, painter deltas. Cheap when idle (one nil-check each).
 	odu_main_step(s)
 
+	// Visual capture (--capture): arms a GPU readback on the target frame.
+	cap_tick(cx)
+
 	// Caller-owned gesture state: panes fold their odui Response/input into
 	// it; the fold below turns the edges into Msgs. Lives across frames so
 	// drag latches survive (Vp_Gesture docs in ui_viewport.odin).
@@ -74,13 +80,20 @@ odui_root_view :: proc(cx: ^oui.Context, data: rawptr) {
 
 	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0, pad = oui.pad_all(0),
 	                bg = cx.theme.colors.bg}) {
-		// Body: sidebar + viewport grid.
+		// Instrument bar: the whole M1 command surface, plus the two panel
+		// toggles. Built first so it owns the top strip.
+		odu_toolbar(cx, s)
+		// Body: sidebar + viewport grid + inspector.
 		if oui.row(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
 			if s.sidebar_open {
 				odu_sidebar_view(cx, win, s)
 				odu_divider(cx, s, true)
 			}
 			odu_layout_grid(cx, win, s)
+			if s.inspector.open {
+				odu_inspector_divider(cx, s)
+				odu_inspector_view(cx, s)
+			}
 		}
 		// Status bar: the same data source the old status bar read
 		// (status_telemetry / describe_state), one odui label.
@@ -605,6 +618,55 @@ odu_drain_picker :: proc(s: ^App_State, win: ^oui.Window) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// --capture <png> [frames] [file]
+//
+// Visual verification: run the real window for `frames` frames, read the
+// rendered frame back off the GPU, write it as PNG and exit. The readback
+// path (odui_gpu.begin_readback) skips the swapchain for the captured frame,
+// so the pixels are the ones the frame's draw produced, not a screen grab.
+// Screen grabs fail on DWM/D3D11 windows and on locked sessions; this does
+// not.
+
+@(private)
+cap_path: string
+@(private)
+cap_after := 60
+@(private)
+cap_frame: int
+@(private)
+cap_rt: odui_gpu.Readback_Target
+
+// cap_tick runs once per frame from the root view. It arms the readback on
+// the target frame and writes the PNG as soon as the flush reports done.
+cap_tick :: proc(cx: ^oui.Context) {
+	if cap_path == "" do return
+	// The loop blocks when nothing animates, so a capture run must ask for the
+	// next frame explicitly or it would stall after frame 0.
+	odui_core.request_frame_in(cx, 1.0 / 60.0)
+	cap_frame += 1
+	if cap_frame < cap_after do return
+	if cap_rt.done {
+		if len(cap_rt.pixels) > 0 {
+			if err := odui_base.write_png(cap_path, cap_rt.pixels,
+				int(cap_rt.width), int(cap_rt.height)); err == nil {
+				fmt.printf("captured %s (%dx%d) after %d frames\n",
+					cap_path, cap_rt.width, cap_rt.height, cap_frame)
+			} else {
+				fmt.eprintfln("capture write failed: %v", err)
+			}
+		}
+		os.exit(0)
+	}
+	if !cap_rt.done && len(cap_rt.pixels) == 0 {
+		if gw := (^odui_gpu.GPU_Window)(cx.win.gpu_win); gw != nil {
+			cap_rt.width = gw.width
+			cap_rt.height = gw.height
+			odui_gpu.begin_readback(&cap_rt)
+		}
+	}
+}
+
 main :: proc() {
 	args := os.args
 	defer delete(args)
@@ -653,13 +715,26 @@ main :: proc() {
 		os.exit(dump_rgba(args[2], args[3]))
 	}
 
+	// --capture <png> [frames] [file]: windowed visual capture, then exit.
+	capture_arg := ""
+	if len(args) >= 3 && args[1] == "--capture" {
+		capture_arg = args[2]
+		if len(args) >= 4 {
+			if n, ok := strconv.parse_int(args[3]); ok do cap_after = n
+		}
+	}
+
 	g_start = state_init()
 	g_start.inspector.open = true
 	if len(args) >= 2 && !strings.has_prefix(args[1], "--") {
 		// Deferred: the worker command must be dispatched by the runtime,
 		// so the first frame issues it from init's state.
 		start_path = fmt.aprintf("%s", args[1])
+	} else if capture_arg != "" && len(args) >= 5 {
+		// --capture <png> <frames> <file>: the file to load comes last.
+		start_path = fmt.aprintf("%s", args[4])
 	}
+	cap_path = capture_arg
 	defer state_destroy(&g_start)
 
 	// A machine with no usable GPU driver would otherwise open a window
@@ -727,7 +802,7 @@ cli_mode :: proc(args: []string) -> bool {
 	if len(args) < 2 do return false
 	switch args[1] {
 	case "--self-test", "--load-self-test", "--remote-self-test",
-	     "--dump-tags", "--dump-rgba":
+	     "--dump-tags", "--dump-rgba", "--capture":
 		return true
 	}
 	return false

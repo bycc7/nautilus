@@ -412,7 +412,7 @@ INSPECTOR_INSET_X :: 4
 // default 300 px panel, so TAG gets a floor; VR is always two letters.
 TAG_COL_W :: 0.30
 VR_COL_W :: 0.10
-KEYWORD_COL_W :: 0.42
+KEYWORD_COL_W :: 0.55
 VALUE_COL_W :: 1.0
 TAG_CELL_GAP :: 8
 
