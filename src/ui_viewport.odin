@@ -528,7 +528,10 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	opts.salt = uintptr(700 + i)
 	opts.flags = flags
 	opts.size_spec = {oui.SIZE_FILL, oui.SIZE_FILL}
-	opts.style = {bg_color = bg, border_color = bd, border_width = is_active ? f32(3) : f32(1)}
+	// The pane-level border is drawn by the overlay below (on top of the
+	// image prim): for the active pane it outlines the displayed image, not
+	// the pane rect, so nothing is emitted under the image here.
+	opts.style = {bg_color = bg, border_color = bd, border_width = f32(0)}
 	opts.ext_srv = vp.gpu_ok ? vp.gpu_img.srv : nil
 	opts.ext_size = {f32(vp.gpu_w), f32(vp.gpu_h)}
 	opts.ext_params = params
@@ -716,6 +719,12 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 				break
 			}
 		}
+		// Erase tool: a left click removes the drawing under the pointer
+		// (port of erase_press_wanted / annotations_delete_at; the model
+		// and tolerance proc existed but no gesture consumed them).
+		if tool_ok && erase_press_wanted(s.tool, left_edge) {
+			annotations_delete_at(&vp.annotations, tool_pt, erase_tolerance(vp))
+		}
 		if tool_ok && angle_press_wanted(s.tool, left_edge, shift, ctrl) {
 			if angle_click(&vp.angle, tool_pt) {
 				annotations_add(&vp.annotations, Annotation{
@@ -745,33 +754,41 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 				}
 				vp.measure = Measurement{}
 			} else {
+				// First press: a pending length. `dragging` marks the held
+				// button so the release path below can tell a drag from a
+				// click-click first point.
 				vp.measure = Measurement{
 					active = true,
+					dragging = true,
 					from = tool_pt,
 					to = tool_pt,
 				}
 			}
 		}
-		// Length drag follow + release commit (the old painter's drag):
-		// while the button is held the endpoint tracks the pointer; a
-		// release with extent commits, a release at the first point
-		// (a click) leaves the tool armed for the second click above.
-		if vp.measure.active && .Left in cx.input.buttons_down && tool_ok {
+		// Length rubber band: while a measurement is pending, the endpoint
+		// follows the pointer every frame, button held or not, so the line
+		// draws after the first click (click-click) as well as during a drag.
+		if vp.measure.active && tool_ok {
 			vp.measure.to = tool_pt
 			vp.measure.shown = true
 			vp.measure.value, vp.measure.unit = measure_distance(
 				vp.measure.from, vp.measure.to, frame.pixel_spacing, frame.spacing_kind)
 		}
-		if vp.measure.active && !(.Left in cx.input.buttons_down) &&
-		   measure_label_wanted(vp.measure.value, vp.measure.unit) {
-			annotations_add(&vp.annotations, Annotation{
-				kind = .Length,
-				value = vp.measure.value,
-				unit = vp.measure.unit,
-				from = vp.measure.from,
-				to = vp.measure.to,
-			})
-			vp.measure = Measurement{}
+		// Release commit: only after a real drag (the button went down at the
+		// first point) with non-zero extent. A plain click has zero extent
+		// and stays pending for the second click (above).
+		if vp.measure.active && vp.measure.dragging && !(.Left in cx.input.buttons_down) {
+			vp.measure.dragging = false
+			if measure_label_wanted(vp.measure.value, vp.measure.unit) {
+				annotations_add(&vp.annotations, Annotation{
+					kind = .Length,
+					value = vp.measure.value,
+					unit = vp.measure.unit,
+					from = vp.measure.from,
+					to = vp.measure.to,
+				})
+				vp.measure = Measurement{}
+			}
 		}
 	}
 
@@ -878,19 +895,36 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 		}
 	}
 
-	// Pane border, redrawn ON TOP of the ext image: the box's own border
-	// (opts.style above) is part of the background prim, which the
-	// External_Gray16/RGBA image prim paints over — the active pane's
-	// highlight was under the image and invisible. Four line prims in
-	// pane-local DIP, inset by half the stroke so the stroke sits inside
-	// the pane edge; 3 DIP bright blue when active, 1 DIP grey otherwise.
+	// Pane border, drawn ON TOP of the ext image (the box's own border is
+	// under the image prim). The active highlight hugs the DISPLAYED IMAGE
+	// (contain-fit of the texture in the pane, the same fit the vendor
+	// .Contain applies to ext_size), not the pane element; inactive panes
+	// keep a 1 DIP grey frame on the pane edge.
 	if frame != nil && vp.gpu_ok {
-		bw := is_active ? f32(3) : f32(1)
+		x0, y0, x1, y1: f32
+		bw: f32
+		if is_active {
+			// Vendor .Contain fit: scale = min(pane_w/tex_w, pane_h/tex_h),
+			// centred; ext_size is the oriented gpu_w/gpu_h.
+			iw := max(f32(vp.gpu_w), 1)
+			ih := max(f32(vp.gpu_h), 1)
+			scale := min(rw / iw, rh / ih)
+			dw := iw * scale
+			dh := ih * scale
+			x0 = (rw - dw) * 0.5
+			y0 = (rh - dh) * 0.5
+			x1 = x0 + dw
+			y1 = y0 + dh
+			bw = 3
+		} else {
+			x0, y0, x1, y1 = 0, 0, rw, rh
+			bw = 1
+		}
 		hw := bw * 0.5
-		odui_core.draw_line(cx, {hw, hw}, {rw - hw, hw}, bw, bd)
-		odui_core.draw_line(cx, {rw - hw, hw}, {rw - hw, rh - hw}, bw, bd)
-		odui_core.draw_line(cx, {rw - hw, rh - hw}, {hw, rh - hw}, bw, bd)
-		odui_core.draw_line(cx, {hw, rh - hw}, {hw, hw}, bw, bd)
+		odui_core.draw_line(cx, {x0 + hw, y0 + hw}, {x1 - hw, y0 + hw}, bw, bd)
+		odui_core.draw_line(cx, {x1 - hw, y0 + hw}, {x1 - hw, y1 - hw}, bw, bd)
+		odui_core.draw_line(cx, {x1 - hw, y1 - hw}, {x0 + hw, y1 - hw}, bw, bd)
+		odui_core.draw_line(cx, {x0 + hw, y1 - hw}, {x0 + hw, y0 + hw}, bw, bd)
 	}
 
 }

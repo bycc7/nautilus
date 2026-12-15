@@ -18,6 +18,9 @@ odui_gpu_tex :: odui.Image
 // honest unit, and whether it is currently being dragged.
 Measurement :: struct {
 	active: bool,
+	// dragging is true while the first press is still held: it tells a
+	// drag-release commit from a click-click first point.
+	dragging: bool,
 	from:   [2]f64,
 	to:     [2]f64,
 	shown:  bool,

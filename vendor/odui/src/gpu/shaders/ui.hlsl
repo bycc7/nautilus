@@ -526,7 +526,14 @@ float4 blend_glyph_or_common(VSOut input, out float4 subpixel_weight)
     {
         float d = rounded_rect_sdf(input.local - centre, centre, input.radii);
         if (d > 0.5) discard;
-        out_color.a *= saturate(0.5 - d);
+        // NAUTILUS patch (coverage premultiply): this pipeline blends
+        // premultiplied (SrcBlend ONE / DestBlend INV_SRC1_COLOR), so the edge
+        // coverage has to scale rgb as well as alpha. Scaling alpha alone left
+        // every anti-aliased pixel as straight fill + dst * (1 - cov): hard,
+        // over-bright stair-steps on rounded corners and a 1 px halo of
+        // fill + background on the d == 0.5 ring of every box.
+        float cov = saturate(0.5 - d);
+        out_color.a *= cov;
 
         float bw = input.misc.x;
         if (bw > 0.0)
@@ -542,6 +549,7 @@ float4 blend_glyph_or_common(VSOut input, out float4 subpixel_weight)
             float bg_cov = saturate(bg_hi - bg_lo);
             out_color = lerp(out_color, input.border_c, 1.0 - bg_cov);
         }
+        out_color.rgb *= cov;
         break;
     }
     case 1: // Shadow: analytical blurred rounded-box drop shadow.

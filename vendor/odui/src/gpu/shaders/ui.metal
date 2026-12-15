@@ -416,7 +416,14 @@ fragment float4 quad_fs(VSOut in [[stage_in]],
     {
         float d = rounded_rect_sdf(in.local - centre, centre, in.radii);
         if (d > 0.5) discard_fragment();
-        out_color.a *= clamp(0.5 - d, 0.0, 1.0);
+        // NAUTILUS patch (coverage premultiply): this pipeline blends
+        // premultiplied (source One / destination OneMinusSourceAlpha), so the
+        // edge coverage has to scale rgb as well as alpha. Scaling alpha alone
+        // left every anti-aliased pixel as straight fill + dst * (1 - cov):
+        // hard, over-bright stair-steps on rounded corners and a 1 px halo of
+        // fill + background on the d == 0.5 ring of every box.
+        float cov = clamp(0.5 - d, 0.0, 1.0);
+        out_color.a *= cov;
 
         float bw = in.misc.x;
         if (bw > 0.0)
@@ -432,6 +439,7 @@ fragment float4 quad_fs(VSOut in [[stage_in]],
             float bg_cov = clamp(bg_hi - bg_lo, 0.0, 1.0);
             out_color = mix(out_color, in.border_c, 1.0 - bg_cov);
         }
+        out_color.rgb *= cov;
         break;
     }
     case 1: // Shadow: analytical blurred rounded-box drop shadow.
