@@ -163,7 +163,7 @@ odu_inspector_tags :: proc(cx: ^oui.Context, s: ^App_State) {
 	}
 
 	if len(snap.visible) == 0 {
-		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center}) {
+		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center, justify = .Center}) {
 			oui.label(cx, "无匹配 Tag", .Muted)
 		}
 		return

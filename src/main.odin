@@ -324,6 +324,7 @@ odu_sidebar_view :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State) {
 		// Same width the tree pane keeps, so the layout does not jump
 		// when a scan lands.
 		if oui.col(cx, {size = {odui_core.size_fixed(odu_sidebar_width_of()), oui.fill(1)},
+		                align = .Center, justify = .Center,
 		                bg = cx.theme.colors.surface}) {
 			oui.label(cx, "检查与序列", .Muted)
 		}

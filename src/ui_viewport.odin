@@ -896,30 +896,22 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	}
 
 	// Pane border, drawn ON TOP of the ext image (the box's own border is
-	// under the image prim). The active highlight hugs the DISPLAYED IMAGE
+	// under the image prim). Every pane's frame hugs the DISPLAYED IMAGE
 	// (contain-fit of the texture in the pane, the same fit the vendor
-	// .Contain applies to ext_size), not the pane element; inactive panes
-	// keep a 1 DIP grey frame on the pane edge.
+	// .Contain applies to ext_size), not the pane element; the active
+	// pane gets the thicker blue highlight, inactive panes a 1 DIP grey
+	// frame on the same image rect.
 	if frame != nil && vp.gpu_ok {
-		x0, y0, x1, y1: f32
-		bw: f32
-		if is_active {
-			// Vendor .Contain fit: scale = min(pane_w/tex_w, pane_h/tex_h),
-			// centred; ext_size is the oriented gpu_w/gpu_h.
-			iw := max(f32(vp.gpu_w), 1)
-			ih := max(f32(vp.gpu_h), 1)
-			scale := min(rw / iw, rh / ih)
-			dw := iw * scale
-			dh := ih * scale
-			x0 = (rw - dw) * 0.5
-			y0 = (rh - dh) * 0.5
-			x1 = x0 + dw
-			y1 = y0 + dh
-			bw = 3
-		} else {
-			x0, y0, x1, y1 = 0, 0, rw, rh
-			bw = 1
-		}
+		iw := max(f32(vp.gpu_w), 1)
+		ih := max(f32(vp.gpu_h), 1)
+		scale := min(rw / iw, rh / ih)
+		dw := iw * scale
+		dh := ih * scale
+		x0 := (rw - dw) * 0.5
+		y0 := (rh - dh) * 0.5
+		x1 := x0 + dw
+		y1 := y0 + dh
+		bw: f32 = is_active ? 3 : 1
 		hw := bw * 0.5
 		odui_core.draw_line(cx, {x0 + hw, y0 + hw}, {x1 - hw, y0 + hw}, bw, bd)
 		odui_core.draw_line(cx, {x1 - hw, y0 + hw}, {x1 - hw, y1 - hw}, bw, bd)
