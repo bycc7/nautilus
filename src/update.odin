@@ -208,8 +208,10 @@ Odu_Load_Job :: struct {
 // result is published into `inflight` by worker_run.
 odu_begin_load :: proc(cx: ^odui_core.App, s: ^App_State, job: Worker_Job) {
 	if cx == nil do return
+	// NOTE: `s` here is update()'s by-value copy; its address dies when
+	// update returns. The job must point at the stable g_start instead.
 	odu_job := new(Odu_Load_Job, cx.allocator)
-	odu_job^ = Odu_Load_Job{state = s, job = job}
+	odu_job^ = Odu_Load_Job{state = g_start_ptr, job = job}
 	if !odui_core.jobs_run(cx, odu_load_worker, odu_job, on_odu_load_done) {
 		free(odu_job, cx.allocator)
 		set_status(s, "后台加载启动失败")

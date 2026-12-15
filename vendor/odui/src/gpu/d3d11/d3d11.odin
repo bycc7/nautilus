@@ -883,7 +883,11 @@ gpu_update_texture :: proc(user_data, tex: rawptr, w, h: int, pixels: []u8, form
 
 	src_row_bytes := u32(w * bpp)
 	mapped: d3d11.MAPPED_SUBRESOURCE
-	if d.ctx->Map((^d3d11.IResource)(d.staging_tex), 0, .WRITE_DISCARD, {}, &mapped) < 0 {
+	// STAGING resources reject WRITE_DISCARD (E_INVALIDARG); the plain
+	// WRITE map is the only legal discard-free form here. The previous
+	// DISCARD form made every image_update after the first fail forever.
+	hr_map := d.ctx->Map((^d3d11.IResource)(d.staging_tex), 0, .WRITE, {}, &mapped)
+	if hr_map < 0 {
 		return false
 	}
 	src := raw_data(pixels)

@@ -98,7 +98,7 @@ odu_begin_scan :: proc(cx: ^odui_core.App, s: ^App_State, root: string) {
 	job^ = Odu_Scan_Job{
 		gen   = odu_scan_gen,
 		root  = strings.clone(root, cx.allocator),
-		state = s,
+		state = g_start_ptr,
 	}
 	if !odui_core.jobs_run(cx, odu_scan_worker, job, on_odu_scan_done) {
 		// No thread available: free the job and surface the failure in the
