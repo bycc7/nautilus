@@ -503,7 +503,7 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	// Pane background: black image well, primary hairline on the active pane.
 	bg := [4]f32{0, 0, 0, 1}
 	bd := [4]f32{0.27, 0.29, 0.34, 1} // the inactive pane's frame grey
-	if is_active do bd = {0.38, 0.68, 1.0, 1}
+	if is_active do bd = cx.theme.colors.primary
 
 	gray_ok := frame != nil && gray16_eligible(frame)
 	flags := oui.Box_Flags{.Clickable, .Clip, .Draw_Bg, .Draw_Border}
@@ -548,6 +548,22 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	rh := max(rect[3] - rect[1], 1.0)
 	mx := cx.input.mouse_pos[0] / dpi
 	my := cx.input.mouse_pos[1] / dpi
+
+	// Pane cell rect in pane-local DIP (origin = the fitted image rect
+	// origin). resp.rect_dip is the Contain-FITTED image rect (vendor layout
+	// mutates b.rect with .Contain), and the grid row/col containers can
+	// span sibling panes; the pane cell comes from the per-pane wrapper box
+	// odu_pane builds this vp box inside, whose rect is the pre-fit cell.
+	pane_x0, pane_y0, pane_x1, pane_y1: f32 = 0, 0, rw, rh
+	if box.parent != nil {
+		pr := oui.response_of(cx, box.parent.id).rect_dip
+		if pr[2] > pr[0] && pr[3] > pr[1] {
+			pane_x0 = pr[0] - rect[0]
+			pane_y0 = pr[1] - rect[1]
+			pane_x1 = pr[2] - rect[0]
+			pane_y1 = pr[3] - rect[1]
+		}
+	}
 
 	if resp.hovered {
 		g.hover_vp = i
@@ -791,21 +807,46 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 		}
 	}
 
-	// Hud: file name and W/L readout as floating labels over the pane.
-	// (P5 will replace this with the themed HUD; the text content matches
-	// the old painter so the operator can verify the migration.)
+	// 4-corner clinical HUD (g3-a), the same content the pre-odui painter
+	// drew, anchored to the PANE's corners rather than the fitted image rect:
+	// the floating leaves inherit the vp box's post-fit rect as their parent
+	// origin, so the pane edges are added as offsets (x0/y0 from the pane
+	// left/top, rw-x1 / rh-y1 from the pane right/bottom).
 	if frame != nil {
 		pad := f32(12)
+		pad_y := f32(8)
+		x_left := pane_x0 + pad
+		y_top := pane_y0 + pad_y
+		x_right := rw - pane_x1 + pad
+		y_bottom := rh - pane_y1 + pad_y
+		fg := cx.theme.colors.fg
+		muted := cx.theme.colors.fg_muted
+		// Directory mode leaves s.path empty (only CLI file loads set it);
+		// fall back to the frame's own file so the corner label still names
+		// the slice on screen.
+		name_src := s.path
+		if name_src == "" do name_src = frame.key.file
 		odui_core.leaf(cx, {
 			label = "vp-hud-tl",
 			flags = {.Floating, .Draw_Text},
 			size_spec = {odui_core.size_text(), odui_core.size_text()},
 			float_anchor = .Parent_Top_Left,
-			float_offset = {pad, f32(8)},
-			style = {text_color = {0.9, 0.9, 0.92, 1}, font_size_dip = f32(13)},
-			text = short_name(s.path),
+			float_offset = {x_left, y_top},
+			style = {text_color = fg, font_size_dip = f32(13)},
+			text = short_name(name_src),
 		})
-		hud := fmt.tprintf("W %.0f / L %.0f", vp.window.width, vp.window.center)
+		tr := fmt.tprintf("%dx%d  %d-bit %v", frame.info.cols, frame.info.rows,
+			frame.info.bits_stored, frame.info.photometric)
+		odui_core.leaf(cx, {
+			label = "vp-hud-tr",
+			flags = {.Floating, .Draw_Text},
+			size_spec = {odui_core.size_text(), odui_core.size_text()},
+			float_anchor = .Parent_Top_Right,
+			float_offset = {x_right, y_top},
+			style = {text_color = muted, font_size_dip = f32(12)},
+			text = tr,
+		})
+		hud := fmt.tprintf("W %.0f / L %.0f   %.2fx", vp.window.width, vp.window.center, vp.zoom)
 		if vp.probe_valid {
 			hud = fmt.tprintf("%s   (%d, %d) %.0f", hud, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
 		}
@@ -818,9 +859,23 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 			// parent_bottom - h - offset_y), so +8 puts the box 8 DIP
 			// above the pane's bottom edge. -20 here hung the HUD below
 			// the pane, over the status bar.
-			float_offset = {pad, f32(8)},
-			style = {text_color = {0.55, 0.58, 0.64, 1}, font_size_dip = f32(12)},
+			float_offset = {x_left, y_bottom},
+			style = {text_color = muted, font_size_dip = f32(12)},
 			text = hud,
+		})
+		_, unit := measure_distance({0, 0}, {100, 0}, frame.pixel_spacing, frame.spacing_kind)
+		scale_v := 100.0
+		if frame.spacing_kind != .None && frame.pixel_spacing[1] > 0 {
+			scale_v = 100.0 * frame.pixel_spacing[1]
+		}
+		odui_core.leaf(cx, {
+			label = "vp-hud-br",
+			flags = {.Floating, .Draw_Text},
+			size_spec = {odui_core.size_text(), odui_core.size_text()},
+			float_anchor = .Parent_Bottom_Right,
+			float_offset = {x_right, y_bottom},
+			style = {text_color = muted, font_size_dip = f32(12)},
+			text = fmt.tprintf("100 px = %.1f %s", scale_v, unit),
 		})
 	}
 
@@ -896,32 +951,17 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 
 	// Pane highlight, drawn ON TOP of the ext image (the box's own border
 	// is under the image prim). The frame is the PANE's outer edge: the
-	// active pane gets the thicker blue highlight there, inactive panes a
-	// 1 DIP grey frame. Clicking a pane folds to Set_Active_Vp in the
-	// root view, which moves this highlight to the clicked pane.
-	//
-	// resp.rect_dip is the vendor .Contain FITTED rect (image edges), not
-	// the pane rect, so the pane edge is recovered from the parent grid
-	// cell's rect (no fit applied there; the pane fills it exactly):
-	// parent origin minus fitted origin, in pane-local DIP. Falls back to
-	// the fitted rect on the first frame(s) before the parent publishes.
+	// active pane gets the 3 DIP primary highlight there, inactive panes a
+	// 1 DIP grey frame. Clicking a pane folds to Set_Active_Vp in the root
+	// view, which moves this highlight to the clicked pane. The pane rect
+	// comes from the per-pane wrapper box (pane_x0..pane_y1, pane-local DIP).
 	if frame != nil && vp.gpu_ok {
-		x0, y0, x1, y1: f32 = 0, 0, rw, rh
-		if box.parent != nil {
-			pr := oui.response_of(cx, box.parent.id).rect_dip
-			if pr[2] > pr[0] && pr[3] > pr[1] {
-				x0 = pr[0] - rect[0]
-				y0 = pr[1] - rect[1]
-				x1 = x0 + (pr[2] - pr[0])
-				y1 = y0 + (pr[3] - pr[1])
-			}
-		}
 		bw: f32 = is_active ? 3 : 1
 		hw := bw * 0.5
-		odui_core.draw_line(cx, {x0 + hw, y0 + hw}, {x1 - hw, y0 + hw}, bw, bd)
-		odui_core.draw_line(cx, {x1 - hw, y0 + hw}, {x1 - hw, y1 - hw}, bw, bd)
-		odui_core.draw_line(cx, {x1 - hw, y1 - hw}, {x0 + hw, y1 - hw}, bw, bd)
-		odui_core.draw_line(cx, {x0 + hw, y1 - hw}, {x0 + hw, y0 + hw}, bw, bd)
+		odui_core.draw_line(cx, {pane_x0 + hw, pane_y0 + hw}, {pane_x1 - hw, pane_y0 + hw}, bw, bd)
+		odui_core.draw_line(cx, {pane_x1 - hw, pane_y0 + hw}, {pane_x1 - hw, pane_y1 - hw}, bw, bd)
+		odui_core.draw_line(cx, {pane_x1 - hw, pane_y1 - hw}, {pane_x0 + hw, pane_y1 - hw}, bw, bd)
+		odui_core.draw_line(cx, {pane_x0 + hw, pane_y1 - hw}, {pane_x0 + hw, pane_y0 + hw}, bw, bd)
 	}
 
 }

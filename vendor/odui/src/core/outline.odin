@@ -107,8 +107,14 @@ outline_table :: proc(
 			total_dip = f32(cx.win.physical_size[0]) / max(cx.dpi_scale, 0.01) - 2 * the.metrics.space_md
 		}
 	}
+	// Nautilus patch: reserve a right gutter for the overlay scrollbar so it
+	// stops covering row content (labels and the hover/selection fill). The
+	// column widths subtract the same gutter so the tree cell matches the
+	// padded content width instead of overflowing under the bar.
+	scroll_gutter := SCROLLBAR_W + 2 * SCROLLBAR_INSET
+	content_dip := max(total_dip - scroll_gutter, 0)
 	widths: [TABLE_MAX_COLUMNS]f32
-	n := table_column_widths(columns[:min(len(columns), TABLE_MAX_COLUMNS)], total_dip, widths[:])
+	n := table_column_widths(columns[:min(len(columns), TABLE_MAX_COLUMNS)], content_dip, widths[:])
 
 	if opts.header {
 		head := push_box(cx, {
@@ -179,7 +185,7 @@ outline_table :: proc(
 		pop_box(cx)
 	}
 
-	view := push_vlist(cx, len(rows), row_h, 2, opts.salt + 7, true, .Auto, true, false, {}, {SIZE_GROW, SIZE_GROW}, loc)
+	view := push_vlist(cx, len(rows), row_h, 2, opts.salt + 7, true, .Auto, true, false, {0, 0, scroll_gutter, 0}, {SIZE_GROW, SIZE_GROW}, loc)
 	view.count = min(view.count, max(0, len(rows) - view.first))
 	selected := st.selected >= 0 && st.selected < len(rows) ? st.selected : -1
 	for i in 0 ..< view.count {

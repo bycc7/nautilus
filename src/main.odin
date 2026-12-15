@@ -548,7 +548,14 @@ odu_pane :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_Gestu
 	frame := s.vframes[i]
 	has_content := frame != nil && (s.status == .Ready || s.vframes[i] != nil && i == s.active_vp)
 	if has_content || s.status == .Loading || s.status == .Failed {
-		vp_ext_build(cx, win, s, g, i)
+		// Per-pane container: the vp box's own rect becomes the Contain-
+		// fitted image rect after layout, and the grid row/col containers
+		// can span sibling panes, so the pane's cell rect comes from this
+		// wrapper's parent rect (used for the pane highlight and the HUD
+		// corner anchors).
+		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
+			vp_ext_build(cx, win, s, g, i)
+		}
 		return
 	}
 	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center, justify = .Center,

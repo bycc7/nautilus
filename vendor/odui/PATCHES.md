@@ -46,3 +46,7 @@ P3 注意：本审计不覆盖 P1 场景 B 发现的 `gpu_update_texture` 全量
 - 问题：操作者反馈按钮仍有严重锯齿，且角落像素比填充色更亮。根因在预乘混合：D3D11 blend `Src=ONE / Dest=INV_SRC1_COLOR`（权重取 SV_Target1=`out_color.aaaa`）。原着色器对 `Solid_Or_Gradient` 圆角只把 `out_color.a *= cov`，`rgb` 保持满强度；硬件算成 `dst*(1-cov)+straight`（应为 `+straight*cov`），所有部分覆盖的边缘像素过亮（被 UNORM 目标钳到 1），呈现硬阶梯。`1 DIP` 边框在分数 DPI 下更明显。
 - 补丁：`float cov = saturate(0.5 - d); out_color.a *= cov;`，边框 lerp 之后 `out_color.rgb *= cov;`。`.dxbc` 用 fxc 重编（`vendor/odui/tools/build_shaders.bat`，fxc 10.0.26100.0 x64）。以后改 `ui.hlsl` 必须重编字节码，或临时 `ODUI_D3D11_RUNTIME_SHADERS=1` 验证。
 - 验收：`odin build` 退出 0。`--capture` 8x 裁剪按钮左上角：修复前角落像素 `2e80ff 2b7dfc 2474f1 2070ec`（比填充 `1f6feb` 更亮），修复后 `153f82 1d62ce 1f6ee8`（bg→填充的单调覆盖斜坡）。组件使用注意事项见 `vendor/odui/USAGE_NOTES.md`。
+- 文件：`core/outline.odin`（`outline_table` 的列宽计算与 `push_vlist` 调用，约 :110/:188）
+- 问题：overlay 滚动条（6 DIP + 两侧 2 DIP inset）直接画在列表最右 10 DIP 上，行内容（标签文字、hover/选中高亮）延伸到滚动条下方被盖住；操作者截图可见侧栏最右一列文字被滚动条遮住。
+- 补丁：列表右侧预留 10 DIP（`SCROLLBAR_W + 2*SCROLLBAR_INSET`）滚动条槽：`push_vlist` 的 `padding = {0, 0, scroll_gutter, 0}`，列宽计算使用 `total_dip - scroll_gutter`，行内容停在滚动条左侧。
+- 验收：`odin build` 退出 0、`odin test` 166/166；`--capture` 目录模式显示行高亮与文字在滚动条左侧收住，滚动条位于独立槽内。

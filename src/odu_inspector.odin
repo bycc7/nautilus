@@ -172,7 +172,9 @@ odu_inspector_tags :: proc(cx: ^oui.Context, s: ^App_State) {
 	// Virtualised rows: only [first, first+count) are built each frame.
 	// `vlist` is @deferred_in_out, so end_vlist runs at block exit; calling
 	// it by hand pops one box too many and eats the rows.
-	vopts := oui.VList_Opts{overscan = 8, salt = 0x7A20}
+	// Right gutter so the overlay scrollbar does not cover the VALUE column
+	// (matches the header's insp_spacer(TAG_SCROLLBAR_GUTTER)).
+	vopts := oui.VList_Opts{overscan = 8, salt = 0x7A20, pad = {0, 0, TAG_SCROLLBAR_GUTTER, 0}}
 	if view, ok := oui.vlist(cx, len(snap.visible), 24, vopts); ok {
 		// A shrinking row count can leave `first` past the end for a frame.
 		count := min(view.count, max(0, len(snap.visible) - view.first))
