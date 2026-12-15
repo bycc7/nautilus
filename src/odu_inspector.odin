@@ -263,7 +263,7 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 // waterfall, the Pixel_Info grid and the fragment table.
 odu_inspector_diagnostics :: proc(cx: ^oui.Context, s: ^App_State) {
 	if !s.inspector.has_diag {
-		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center}) {
+		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center, justify = .Center}) {
 			oui.label(cx, "尚未加载帧", .Muted)
 		}
 		return
@@ -440,11 +440,14 @@ odu_inspector_divider :: proc(cx: ^oui.Context, s: ^App_State) {
 	opts: odui_core.Box_Options
 	opts.label = "inspector-divider"
 	opts.salt = 0x7A30
-	opts.flags = {.Clickable}
-	// 9 DIP hit box; the visible 1 DIP line is a centred child. The old
-	// form filled the whole box with the border colour (a fat bar).
+	opts.flags = {.Clickable, .Draw_Bg}
+	// 9 DIP hit box filled with the panel surface, so the strip reads as
+	// part of the inspector panel instead of showing the body background
+	// on its left half. The visible 1 DIP line sits at the left edge,
+	// against the black pane.
 	opts.size_spec = {odui_core.size_fixed(9), oui.SIZE_FILL}
 	opts.cursor = .Resize_EW
+	opts.style = {bg_color = cx.theme.colors.surface}
 	b := odui_core.push_box(cx, opts)
 	if b == nil do return
 	defer odui_core.pop_box(cx)

@@ -136,10 +136,19 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 	opts: odui_core.Box_Options
 	opts.label = vertical ? "divider-v" : "divider-h"
 	opts.salt = vertical ? 0x5D1 : 0x5D2
-	opts.flags = {.Clickable}
-	// 9 DIP hit box, but the visible line is a 1 DIP child centred in it:
-	// filling the whole hit box with the border colour drew a fat bar.
-	opts.justify = .Center
+	opts.flags = {.Clickable, .Draw_Bg}
+	// 9 DIP hit box filled with the left panel's surface colour (sidebar
+	// divider) so the strip does not show the body background on one side
+	// of the line. The visible 1 DIP line hugs the far edge of the strip,
+	// against the black pane; the horizontal grid divider keeps its line
+	// centred between two black panes.
+	if vertical {
+		opts.justify = .End
+		opts.style = {bg_color = cx.theme.colors.surface}
+	} else {
+		opts.justify = .Center
+		opts.style = {bg_color = {0, 0, 0, 1}}
+	}
 	opts.align = .Center
 	if vertical {
 		opts.size_spec = {odui_core.size_fixed(9), oui.SIZE_FILL}
