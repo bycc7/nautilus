@@ -529,8 +529,7 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	opts.flags = flags
 	opts.size_spec = {oui.SIZE_FILL, oui.SIZE_FILL}
 	// The pane-level border is drawn by the overlay below (on top of the
-	// image prim): for the active pane it outlines the displayed image, not
-	// the pane rect, so nothing is emitted under the image here.
+	// image prim), so nothing is emitted under the image here.
 	opts.style = {bg_color = bg, border_color = bd, border_width = f32(0)}
 	opts.ext_srv = vp.gpu_ok ? vp.gpu_img.srv : nil
 	opts.ext_size = {f32(vp.gpu_w), f32(vp.gpu_h)}
@@ -895,22 +894,28 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 		}
 	}
 
-	// Pane border, drawn ON TOP of the ext image (the box's own border is
-	// under the image prim). Every pane's frame hugs the DISPLAYED IMAGE
-	// (contain-fit of the texture in the pane, the same fit the vendor
-	// .Contain applies to ext_size), not the pane element; the active
-	// pane gets the thicker blue highlight, inactive panes a 1 DIP grey
-	// frame on the same image rect.
+	// Pane highlight, drawn ON TOP of the ext image (the box's own border
+	// is under the image prim). The frame is the PANE's outer edge: the
+	// active pane gets the thicker blue highlight there, inactive panes a
+	// 1 DIP grey frame. Clicking a pane folds to Set_Active_Vp in the
+	// root view, which moves this highlight to the clicked pane.
+	//
+	// resp.rect_dip is the vendor .Contain FITTED rect (image edges), not
+	// the pane rect, so the pane edge is recovered from the parent grid
+	// cell's rect (no fit applied there; the pane fills it exactly):
+	// parent origin minus fitted origin, in pane-local DIP. Falls back to
+	// the fitted rect on the first frame(s) before the parent publishes.
 	if frame != nil && vp.gpu_ok {
-		iw := max(f32(vp.gpu_w), 1)
-		ih := max(f32(vp.gpu_h), 1)
-		scale := min(rw / iw, rh / ih)
-		dw := iw * scale
-		dh := ih * scale
-		x0 := (rw - dw) * 0.5
-		y0 := (rh - dh) * 0.5
-		x1 := x0 + dw
-		y1 := y0 + dh
+		x0, y0, x1, y1: f32 = 0, 0, rw, rh
+		if box.parent != nil {
+			pr := oui.response_of(cx, box.parent.id).rect_dip
+			if pr[2] > pr[0] && pr[3] > pr[1] {
+				x0 = pr[0] - rect[0]
+				y0 = pr[1] - rect[1]
+				x1 = x0 + (pr[2] - pr[0])
+				y1 = y0 + (pr[3] - pr[1])
+			}
+		}
 		bw: f32 = is_active ? 3 : 1
 		hw := bw * 0.5
 		odui_core.draw_line(cx, {x0 + hw, y0 + hw}, {x1 - hw, y0 + hw}, bw, bd)
