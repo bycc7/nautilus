@@ -930,6 +930,12 @@ pool_pending_count :: proc() -> int {
 	return decode_pool_pending(&g_pool)
 }
 
+// pool_busy is true while any decode is queued, running, or undrained.
+pool_busy :: proc() -> bool {
+	if !g_pool_ready do return false
+	return decode_pool_busy(&g_pool)
+}
+
 pool_ref :: proc() -> ^Decode_Pool {
 	return &g_pool
 }

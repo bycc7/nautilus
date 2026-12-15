@@ -127,6 +127,31 @@ odui_root_view :: proc(cx: ^oui.Context, data: rawptr) {
 	// Remote dialog (P6): the odui counterpart of remote_dialog_view. Built
 	// last so its modal popup sits on top of everything built this frame.
 	odui_remote_dialog(cx, s)
+
+	odu_schedule_wake(cx, s)
+}
+
+// odu_schedule_wake asks the odui loop for the next frame when work is
+// pending. The host blocks in pump_wait (0% idle CPU) until input, a
+// background wake, or a requested deadline; without these requests the
+// Msg queue, the cine timer and decode-pool results would only be noticed
+// on the next mouse move.
+odu_schedule_wake :: proc(cx: ^oui.Context, s: ^App_State) {
+	sync.lock(&odu_msg_lock)
+	pending_msgs := len(odu_msgs) > 0
+	sync.unlock(&odu_msg_lock)
+	if pending_msgs {
+		odui_core.request_frame_in(cx, 0)
+	}
+	if s.cine.playing && s.cine.armed {
+		wait_ms := max(odu_cine_next_ms - now_ms(), 0)
+		odui_core.request_frame_in(cx, f32(wait_ms) / 1000.0)
+	}
+	// The decode pool uses raw worker threads (no odui wake event): poll
+	// while work is queued or running so results land in this frame loop.
+	if pool_busy() {
+		odui_core.request_frame_in(cx, 1.0 / 60.0)
+	}
 }
 
 // odu_divider is the draggable splitter between the sidebar and the grid.
@@ -230,7 +255,9 @@ odu_layout_grid :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State) {
 				odu_pane(cx, win, s, &odu_gesture, 0)
 				odu_pane(cx, win, s, &odu_gesture, 1)
 			}
-			odu_divider(cx, s, false)
+			// 2x2: no divider strip between the rows. Panes touch and their
+			// own borders meet, same as the left/right junction, so the
+			// middle reads as one line instead of three.
 			if oui.row(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
 				odu_pane(cx, win, s, &odu_gesture, 2)
 				odu_pane(cx, win, s, &odu_gesture, 3)
@@ -626,6 +653,13 @@ odu_main_step :: proc(s: ^App_State) {
 	for m in msgs {
 		ns := update(s^, m)
 		s^ = ns
+	}
+
+	// A tick consumed during the update pass cleared `armed`; re-arm now so
+	// the caller always has a valid next deadline to wake the loop for.
+	if s.cine.playing && !s.cine.armed {
+		s.cine.armed = true
+		odu_cine_next_ms = now_ms() + cine_interval_ms(&s.cine)
 	}
 }
 

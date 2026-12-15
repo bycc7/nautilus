@@ -295,3 +295,15 @@ decode_pool_pending :: proc(p: ^Decode_Pool) -> int {
 	sync.unlock(&p.done_lock)
 	return n
 }
+
+// decode_pool_busy reports whether anything is queued, in flight, or
+// finished and waiting to be drained. The frame loop uses it to keep
+// requesting frames while workers run: their completion posts no wake
+// event, so an idle pump would otherwise not notice the result.
+decode_pool_busy :: proc(p: ^Decode_Pool) -> bool {
+	sync.lock(&p.lock)
+	busy := p.queue != nil || p.in_flight > 0
+	sync.unlock(&p.lock)
+	if busy do return true
+	return decode_pool_pending(p) > 0
+}
