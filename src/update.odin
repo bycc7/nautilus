@@ -528,6 +528,17 @@ update :: proc(s: App_State, m: Msg) -> App_State {
 	case .Set_Active_Vp:
 		if m.vp >= 0 && m.vp < layout_count(ns.layout) {
 			ns.active_vp = m.vp
+			// The active pane drives the inspector, the HUD/status telemetry
+			// and the sidebar selection: sync all three to what this pane
+			// shows, or clicking a pane leaves the old pane's tags on screen
+			// and the tree highlight on the old series.
+			if f := ns.vframes[m.vp]; f != nil {
+				ns.frame = f
+				ns.info = f.info
+				ns.status = .Ready
+				ns.inspector_needs_refresh = true
+				select_tree_for_pane(&ns, m.vp)
+			}
 		}
 
 	case .Pool_Drained:

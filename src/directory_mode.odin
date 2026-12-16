@@ -258,6 +258,56 @@ select_row :: proc(s: ^App_State, row: int) {
 	}
 }
 
+// select_tree_for_pane highlights in the sidebar the row that belongs to the
+// frame shown on pane `vp`: the frame row when that series is expanded,
+// otherwise its series card. Collapsed patient/study ancestors are opened so
+// the row exists. Used when a pane click switches the active pane.
+select_tree_for_pane :: proc(s: ^App_State, vp: int) {
+	if !s.has_tree || s.vframes[vp] == nil do return
+	path := s.vframes[vp].key.file
+	entry_idx := -1
+	for e, i in s.tree.entries {
+		if e.path == path {
+			entry_idx = i
+			break
+		}
+	}
+	if entry_idx < 0 do return
+	e := s.tree.entries[entry_idx]
+	// Open collapsed ancestors so the target row is in s.rows.
+	rebuild := false
+	if s.patient_closed != nil {
+		pid := s.tree.studies[e.study].patient
+		if s.patient_closed[pid] {
+			delete_key(&s.patient_closed, pid)
+			rebuild = true
+		}
+	}
+	if s.study_closed != nil && s.study_closed[e.study] {
+		delete_key(&s.study_closed, e.study)
+		rebuild = true
+	}
+	if rebuild {
+		sidebar_destroy_rows(s.rows)
+		s.rows = sidebar_build_rows_ex(&s.tree, &s.expanded, &s.patient_closed, &s.study_closed)
+	}
+	frame_row, series_row := -1, -1
+	for r, i in s.rows {
+		switch r.kind {
+		case .Frame:
+			if int(r.entry) == entry_idx do frame_row = i
+		case .Series:
+			if int(r.study) == int(e.study) && int(r.series) == int(e.series) do series_row = i
+		case .Patient, .Study:
+		}
+	}
+	if frame_row >= 0 {
+		s.selected_row = frame_row
+	} else if series_row >= 0 {
+		s.selected_row = series_row
+	}
+}
+
 // toggle_series opens or closes one series card without changing the
 // displayed frame or the panel bindings.
 toggle_series :: proc(s: ^App_State, row: int) {

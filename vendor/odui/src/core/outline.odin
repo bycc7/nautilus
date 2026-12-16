@@ -13,6 +13,13 @@ package odui_core
 
 Outline_State :: struct {
 	selected: int, // -1 = none
+	// Nautilus patch: programmatic selections (e.g. clicking a viewport pane
+	// selects its series) can land outside the virtualised window. Track the
+	// last selection revealed and the previous frame's list view so
+	// vlist_scroll_to_row can move the list to it (the view is needed before
+	// push_vlist to reveal it in the same frame).
+	revealed:  int,
+	prev_view: VList_View,
 }
 
 // Outline_Row is one visible row of the tree.
@@ -111,7 +118,9 @@ outline_table :: proc(
 	// stops covering row content (labels and the hover/selection fill). The
 	// column widths subtract the same gutter so the tree cell matches the
 	// padded content width instead of overflowing under the bar.
-	scroll_gutter := SCROLLBAR_W + 2 * SCROLLBAR_INSET
+	// Track occupies [right - INSET - W, right - INSET]: W + INSET is the
+	// exact reserve (the earlier 2*INSET added 2 DIP of dead space).
+	scroll_gutter := SCROLLBAR_W + SCROLLBAR_INSET
 	content_dip := max(total_dip - scroll_gutter, 0)
 	widths: [TABLE_MAX_COLUMNS]f32
 	n := table_column_widths(columns[:min(len(columns), TABLE_MAX_COLUMNS)], content_dip, widths[:])
@@ -185,9 +194,14 @@ outline_table :: proc(
 		pop_box(cx)
 	}
 
-	view := push_vlist(cx, len(rows), row_h, 2, opts.salt + 7, true, .Auto, true, false, {0, 0, scroll_gutter, 0}, {SIZE_GROW, SIZE_GROW}, loc)
-	view.count = min(view.count, max(0, len(rows) - view.first))
 	selected := st.selected >= 0 && st.selected < len(rows) ? st.selected : -1
+	if selected >= 0 && st.revealed != selected && st.prev_view.scroll.handle.id != 0 {
+		vlist_scroll_to_row(cx, st.prev_view, selected)
+		st.revealed = selected
+	}
+	view := push_vlist(cx, len(rows), row_h, 2, opts.salt + 7, true, .Auto, true, false, {0, 0, scroll_gutter, 0}, {SIZE_GROW, SIZE_GROW}, loc)
+	st.prev_view = view
+	view.count = min(view.count, max(0, len(rows) - view.first))
 	for i in 0 ..< view.count {
 		row := view.first + i
 		row_data := rows[row]

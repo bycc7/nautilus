@@ -50,3 +50,7 @@ P3 注意：本审计不覆盖 P1 场景 B 发现的 `gpu_update_texture` 全量
 - 问题：overlay 滚动条（6 DIP + 两侧 2 DIP inset）直接画在列表最右 10 DIP 上，行内容（标签文字、hover/选中高亮）延伸到滚动条下方被盖住；操作者截图可见侧栏最右一列文字被滚动条遮住。
 - 补丁：列表右侧预留 10 DIP（`SCROLLBAR_W + 2*SCROLLBAR_INSET`）滚动条槽：`push_vlist` 的 `padding = {0, 0, scroll_gutter, 0}`，列宽计算使用 `total_dip - scroll_gutter`，行内容停在滚动条左侧。
 - 验收：`odin build` 退出 0、`odin test` 166/166；`--capture` 目录模式显示行高亮与文字在滚动条左侧收住，滚动条位于独立槽内。
+- 文件：`core/outline.odin`（`outline_table` 的 `scroll_gutter`、`Outline_State` 与 `push_vlist` 调用，约 :110/:14/:197）
+- 问题：① 滚动条预留槽用了 `SCROLLBAR_W + 2*SCROLLBAR_INSET`（10 DIP），而滚动条轨道实际只占 `W + INSET`（8 DIP），多出 2 DIP 死空白；② 应用层由程序改 `selected`（点击窗格同步序列/帧高亮）时，若目标行不在虚拟列表当前窗口内，列表不会滚动，用户看不到任何高亮（选中项在视口外）。
+- 补丁：① `scroll_gutter` 改为 `SCROLLBAR_W + SCROLLBAR_INSET`；② `Outline_State` 增加 `revealed`/`prev_view`，在 `push_vlist` 之前发现 `selected` 变化且有上一帧 view 时调用 `vlist_scroll_to_row` 并记录 `revealed`，使新窗口当帧生效（首次帧句柄为 0 时延后一帧重试），`push_vlist` 后保存当前 view。
+- 验收：`odin build` 退出 0、`odin test` 166/166；2×2 合成点击左下面板后侧栏自动滚动到并高亮对应序列（`_myct_type=PAN_`），右侧标签面板同步切换（DICOM Tags 110 → 68）。

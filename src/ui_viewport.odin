@@ -949,19 +949,22 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 		}
 	}
 
-	// Pane highlight, drawn ON TOP of the ext image (the box's own border
-	// is under the image prim). The frame is the PANE's outer edge: the
-	// active pane gets the 3 DIP primary highlight there, inactive panes a
-	// 1 DIP grey frame. Clicking a pane folds to Set_Active_Vp in the root
-	// view, which moves this highlight to the clicked pane. The pane rect
-	// comes from the per-pane wrapper box (pane_x0..pane_y1, pane-local DIP).
+	// Pane highlight: a child box with Draw_Border, emitted after this box's
+	// ext image (children emit after their parent, so it sits on top) and
+	// laid out in the CURRENT frame. The old draw_line overlay used
+	// response_of's previous-frame pane rect, which lagged one frame behind
+	// the layout and made the border jitter and drift while a splitter or the
+	// window edge was being dragged. Active 3 DIP primary, inactive 1 DIP grey.
 	if frame != nil && vp.gpu_ok {
 		bw: f32 = is_active ? 3 : 1
-		hw := bw * 0.5
-		odui_core.draw_line(cx, {pane_x0 + hw, pane_y0 + hw}, {pane_x1 - hw, pane_y0 + hw}, bw, bd)
-		odui_core.draw_line(cx, {pane_x1 - hw, pane_y0 + hw}, {pane_x1 - hw, pane_y1 - hw}, bw, bd)
-		odui_core.draw_line(cx, {pane_x1 - hw, pane_y1 - hw}, {pane_x0 + hw, pane_y1 - hw}, bw, bd)
-		odui_core.draw_line(cx, {pane_x0 + hw, pane_y1 - hw}, {pane_x0 + hw, pane_y0 + hw}, bw, bd)
+		hl: odui_core.Box_Options
+		hl.label = "vp-border"
+		hl.salt = uintptr(800 + i)
+		hl.flags = {.Draw_Border}
+		hl.size_spec = {oui.SIZE_FILL, oui.SIZE_FILL}
+		hl.style = {border_color = bd, border_width = bw}
+		odui_core.push_box(cx, hl)
+		odui_core.pop_box(cx)
 	}
 
 }

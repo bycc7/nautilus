@@ -161,22 +161,22 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 	opts: odui_core.Box_Options
 	opts.label = vertical ? "divider-v" : "divider-h"
 	opts.salt = vertical ? 0x5D1 : 0x5D2
-	opts.flags = {.Clickable, .Draw_Bg}
-	// 9 DIP hit box filled with the left panel's surface colour (sidebar
-	// divider) so the strip does not show the body background on one side
-	// of the line. The visible 1 DIP line hugs the far edge of the strip,
-	// against the black pane; the horizontal grid divider keeps its line
-	// centred between two black panes.
+	// Vertical (sidebar) splitter: 5 DIP hit strip, transparent so it blends
+	// with the sidebar background (a surface-filled strip read as a wide
+	// gap between the tree and the pane). The 1 DIP line hugs the far edge,
+	// against the black pane. The horizontal grid divider keeps its 9 DIP
+	// black strip with a centred line between two black panes.
 	if vertical {
+		opts.flags = {.Clickable}
 		opts.justify = .End
-		opts.style = {bg_color = cx.theme.colors.surface}
 	} else {
+		opts.flags = {.Clickable, .Draw_Bg}
 		opts.justify = .Center
 		opts.style = {bg_color = {0, 0, 0, 1}}
 	}
 	opts.align = .Center
 	if vertical {
-		opts.size_spec = {odui_core.size_fixed(9), oui.SIZE_FILL}
+		opts.size_spec = {odui_core.size_fixed(5), oui.SIZE_FILL}
 		opts.cursor = .Resize_EW
 	} else {
 		opts.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(9)}
