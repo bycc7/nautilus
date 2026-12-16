@@ -327,6 +327,12 @@ install_result :: proc(s: ^App_State, res: Load_Result) {
 		s.selected_row = 0
 		if len(s.rows) > 0 do s.selected_row = min(2, len(s.rows) - 1)
 		if len(s.tree.entries) > 0 do mark_cursor(&s.tree, 0)
+		// Single-file mode carries the same one-series flip state a directory
+		// pane gets, so the pane HUD has a real 1/1 and wheel paging stays
+		// within the one frame instead of seeing an empty list.
+		if len(s.tree.studies) > 0 && len(s.tree.studies[0].series) > 0 {
+			s.flips[s.active_vp] = flip_init(s.tree.studies[0].series[0].frames)
+		}
 	}
 
 	if s.last_dir != "" do delete(s.last_dir)

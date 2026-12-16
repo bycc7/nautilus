@@ -1,10 +1,6 @@
 @echo off
 rem Nautilus packaging (Windows). Produces dist\nautilus-<version>.zip
-rem containing the exe, SDL3.dll and a short README.
-rem
-rem The exe cannot run alone: it imports SDL3.dll at load time, and Windows
-rem refuses to start it with STATUS_DLL_NOT_FOUND (0xC0000135) before any of
-rem our code runs. Both files must ship side by side.
+rem containing the exe and a short README.
 setlocal enabledelayedexpansion
 
 set ROOT=%~dp0
@@ -27,12 +23,8 @@ if errorlevel 1 (
   echo package: build failed
   exit /b 1
 )
-if not exist "%ROOT%nautilus-viewer.exe" (
-  echo package: nautilus-viewer.exe missing after build
-  exit /b 1
-)
-if not exist "%ROOT%SDL3.dll" (
-  echo package: SDL3.dll missing — the exe will not start without it
+if not exist "%ROOT%naut-viewer.exe" (
+  echo package: naut-viewer.exe missing after build
   exit /b 1
 )
 
@@ -44,16 +36,12 @@ if not exist "%STAGE%" (
   exit /b 1
 )
 
-copy /y "%ROOT%nautilus-viewer.exe" "%STAGE%\" >nul
-copy /y "%ROOT%SDL3.dll"    "%STAGE%\" >nul
+copy /y "%ROOT%naut-viewer.exe" "%STAGE%\" >nul
 
 > "%STAGE%\README.txt" (
   echo Nautilus %VERSION%
   echo.
-  echo Double-click nautilus-viewer.exe to start.
-  echo.
-  echo SDL3.dll must stay next to nautilus-viewer.exe. Without it Windows
-  echo refuses to start the program with no message at all.
+  echo Double-click naut-viewer.exe to start.
   echo.
   echo Keep the file name: Windows' Game Bar matches game names by file name,
   echo and renaming this to nautilus.exe makes it ask for Xbox Game Bar.

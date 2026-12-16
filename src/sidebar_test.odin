@@ -109,11 +109,11 @@ sidebar_labels_format_dates_geometry_and_cursor :: proc(t: ^testing.T) {
 	testing.expect_value(t, series_progress(171, 172), f32(1))
 }
 
-// sidebar_build_rows keeps frame rows pointer-thin: a 690-frame series
-// must not allocate a label for every frame, and every frame row carries
-// the entry index the cursor update and selection need.
+// sidebar_build_rows emits only patient, study and series rows; a series
+// is a leaf whose label carries the total image count, and expansion adds
+// no child rows.
 @(test)
-sidebar_build_rows_defers_frame_labels :: proc(t: ^testing.T) {
+sidebar_rows_show_series_image_count :: proc(t: ^testing.T) {
 	tmp := context.temp_allocator
 	dir, derr := os.make_directory_temp("", "nautilus_sidebar_rows", tmp)
 	if derr != nil do testing.fail_now(t, "cannot make temp dir")
@@ -137,33 +137,28 @@ sidebar_build_rows_defers_frame_labels :: proc(t: ^testing.T) {
 	rows := sidebar_build_rows(&tree, &expanded)
 	defer sidebar_destroy_rows(rows)
 
-	// patient + study + series + 5 frames
-	testing.expect_value(t, len(rows), 8)
+	// patient + study + series only; expanding the series adds nothing.
+	testing.expect_value(t, len(rows), 3)
 	testing.expect_value(t, rows[0].kind, Sidebar_Row_Kind.Patient)
 	testing.expect_value(t, rows[1].kind, Sidebar_Row_Kind.Study)
 	testing.expect_value(t, rows[2].kind, Sidebar_Row_Kind.Series)
-	testing.expect(t, rows[2].expanded, "series row should report expansion")
 	testing.expect(t, rows[0].label != "", "patient row needs a label")
+	testing.expect(t, strings.has_suffix(rows[2].label, " (5)"), "series label must end with ` (5)`")
 
-	seen_entry: [5]bool
-	seen_pos: [5]bool
-	for r in rows[3:] {
-		testing.expect_value(t, r.kind, Sidebar_Row_Kind.Frame)
-		testing.expect_value(t, r.label, "")
-		testing.expect(t, r.entry < u32(len(tree.entries)), "frame row entry out of range")
-		pos := tree.entries[r.entry].pos
-		testing.expect(t, pos >= 0 && pos < 5, "frame cursor out of range")
-		testing.expect(t, !seen_pos[pos], "duplicate frame cursor")
-		seen_pos[pos] = true
-		seen_entry[r.entry] = true
-	}
-	for seen in seen_entry do testing.expect(t, seen, "frame row missing")
-	for seen in seen_pos do testing.expect(t, seen, "frame cursor missing")
+	// Collapsing the patient hides the study and series; the label count
+	// stays attached to the series row.
+	patient_closed := make(map[u32]bool)
+	defer delete(patient_closed)
+	patient_closed[0] = true
+	collapsed := sidebar_build_rows_ex(&tree, &expanded, &patient_closed, nil)
+	defer sidebar_destroy_rows(collapsed)
+	testing.expect_value(t, len(collapsed), 1)
+	testing.expect_value(t, collapsed[0].kind, Sidebar_Row_Kind.Patient)
 }
 
-// Row identity must not ride on the list index: expanding an earlier
-// series shifts every later row, and widget state (hover/press) has to
-// follow the item, not the slot.
+// Row identity must not ride on the list index: a series row keeps its
+// key across rebuilds whether or not it is marked expanded, and expanding
+// a series does not shift later rows.
 @(test)
 sidebar_row_keys_stay_stable_across_expansion :: proc(t: ^testing.T) {
 	tmp := context.temp_allocator
@@ -186,10 +181,11 @@ sidebar_row_keys_stay_stable_across_expansion :: proc(t: ^testing.T) {
 	}
 	sidebar_destroy_rows(rows_a)
 
-	// Expand series 0: every row of series 1 moves down by 4.
+	// Marking series 0 expanded changes neither the rows nor series 1's key.
 	expanded[Series_Key{study = 0, series = 0}] = true
 	rows_b := sidebar_build_rows(&tree, &expanded)
 	defer sidebar_destroy_rows(rows_b)
+	testing.expect_value(t, len(rows_b), 4)
 	found := false
 	for r in rows_b {
 		if r.kind == .Series && r.series == 1 {
@@ -198,6 +194,67 @@ sidebar_row_keys_stay_stable_across_expansion :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, found, "series 1 row missing after expansion")
+	testing.expect(t, strings.has_suffix(rows_b[2].label, " (4)"), "series A label count")
+	testing.expect(t, strings.has_suffix(rows_b[3].label, " (2)"), "series B label count")
+}
+
+// A series must be attributed to the patient its files came from even when
+// study creation order differs from the date-sorted study order and the
+// patient list is reordered by name.
+@(test)
+sidebar_series_attributed_to_own_patient_after_sort :: proc(t: ^testing.T) {
+	results := []Scan_Result{
+		{
+			path = "a.dcm",
+			ok = true,
+			study = "1.2.10",
+			series = "1.2.10.1",
+			study_date = "20240101",
+			modality = "CT",
+			description = "SERIES A",
+			patient_id = "P-A",
+			patient_name = "ZZZ",
+			series_number = 1,
+			instance_number = 1,
+		},
+		{
+			path = "b.dcm",
+			ok = true,
+			study = "1.2.20",
+			series = "1.2.20.1",
+			study_date = "20240102",
+			modality = "CT",
+			description = "SERIES B",
+			patient_id = "P-B",
+			patient_name = "AAA",
+			series_number = 1,
+			instance_number = 1,
+		},
+	}
+	tree: Study_Tree
+	build_tree(&tree, results[:])
+	defer study_tree_destroy(&tree)
+
+	testing.expect_value(t, len(tree.studies), 2)
+	testing.expect_value(t, len(tree.patients), 2)
+	// Date-desc order puts B's study first even though A's was created first.
+	testing.expect_value(t, tree.studies[0].uid, "1.2.20")
+	testing.expect_value(t, tree.studies[1].uid, "1.2.10")
+
+	for st, si in tree.studies {
+		patient := tree.patients[st.patient]
+		switch st.uid {
+		case "1.2.20":
+			testing.expect_value(t, patient.name, "AAA")
+			testing.expect_value(t, patient.id, "P-B")
+		case "1.2.10":
+			testing.expect_value(t, patient.name, "ZZZ")
+			testing.expect_value(t, patient.id, "P-A")
+		}
+		has_study := false
+		for linked in patient.studies do if int(linked) == si do has_study = true
+		testing.expect(t, has_study, "study missing from its patient's study list")
+	}
 }
 
 @(test)
@@ -269,9 +326,8 @@ alloc_counter_proc :: proc(
 	return c.inner.procedure(c.inner.data, mode, size, alignment, old_memory, old_size, location)
 }
 
-// Expanding a 200-frame series must not allocate per frame: the card
-// labels are header-only and frame rows format at draw time. A regression
-// that reintroduces per-frame labels shows up as 200+ allocations here.
+// A 200-frame series is still one leaf row with the count in its label:
+// building the rows must not allocate per frame.
 @(test)
 sidebar_expanding_large_series_allocates_only_headers :: proc(t: ^testing.T) {
 	tmp := context.temp_allocator
@@ -296,11 +352,12 @@ sidebar_expanding_large_series_allocates_only_headers :: proc(t: ^testing.T) {
 	rows := sidebar_build_rows(&tree, &expanded, allocator)
 	defer sidebar_destroy_rows(rows)
 
-	testing.expect_value(t, len(rows), 203)
+	testing.expect_value(t, len(rows), 3)
 	frames := 0
 	for r in rows do if r.kind == .Frame do frames += 1
-	testing.expect_value(t, frames, 200)
-	testing.expectf(t, n < 40, "expanding 200 frames took %d allocations", n)
+	testing.expect_value(t, frames, 0)
+	testing.expect(t, strings.has_suffix(rows[2].label, " (200)"), "series label must carry total image count")
+	testing.expectf(t, n < 40, "building 200-frame series took %d allocations", n)
 }
 
 // A path tail must never cut a multi-byte character in half: the status

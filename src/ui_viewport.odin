@@ -549,22 +549,6 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	mx := cx.input.mouse_pos[0] / dpi
 	my := cx.input.mouse_pos[1] / dpi
 
-	// Pane cell rect in pane-local DIP (origin = the fitted image rect
-	// origin). resp.rect_dip is the Contain-FITTED image rect (vendor layout
-	// mutates b.rect with .Contain), and the grid row/col containers can
-	// span sibling panes; the pane cell comes from the per-pane wrapper box
-	// odu_pane builds this vp box inside, whose rect is the pre-fit cell.
-	pane_x0, pane_y0, pane_x1, pane_y1: f32 = 0, 0, rw, rh
-	if box.parent != nil {
-		pr := oui.response_of(cx, box.parent.id).rect_dip
-		if pr[2] > pr[0] && pr[3] > pr[1] {
-			pane_x0 = pr[0] - rect[0]
-			pane_y0 = pr[1] - rect[1]
-			pane_x1 = pr[2] - rect[0]
-			pane_y1 = pr[3] - rect[1]
-		}
-	}
-
 	if resp.hovered {
 		g.hover_vp = i
 		// Probe: map the pointer into image space through the same
@@ -807,78 +791,6 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 		}
 	}
 
-	// 4-corner clinical HUD (g3-a), the same content the pre-odui painter
-	// drew, anchored to the PANE's corners rather than the fitted image rect:
-	// the floating leaves inherit the vp box's post-fit rect as their parent
-	// origin, so the pane edges are added as offsets (x0/y0 from the pane
-	// left/top, rw-x1 / rh-y1 from the pane right/bottom).
-	if frame != nil {
-		pad := f32(12)
-		pad_y := f32(8)
-		x_left := pane_x0 + pad
-		y_top := pane_y0 + pad_y
-		x_right := rw - pane_x1 + pad
-		y_bottom := rh - pane_y1 + pad_y
-		fg := cx.theme.colors.fg
-		muted := cx.theme.colors.fg_muted
-		// Directory mode leaves s.path empty (only CLI file loads set it);
-		// fall back to the frame's own file so the corner label still names
-		// the slice on screen.
-		name_src := s.path
-		if name_src == "" do name_src = frame.key.file
-		odui_core.leaf(cx, {
-			label = "vp-hud-tl",
-			flags = {.Floating, .Draw_Text},
-			size_spec = {odui_core.size_text(), odui_core.size_text()},
-			float_anchor = .Parent_Top_Left,
-			float_offset = {x_left, y_top},
-			style = {text_color = fg, font_size_dip = f32(13)},
-			text = short_name(name_src),
-		})
-		tr := fmt.tprintf("%dx%d  %d-bit %v", frame.info.cols, frame.info.rows,
-			frame.info.bits_stored, frame.info.photometric)
-		odui_core.leaf(cx, {
-			label = "vp-hud-tr",
-			flags = {.Floating, .Draw_Text},
-			size_spec = {odui_core.size_text(), odui_core.size_text()},
-			float_anchor = .Parent_Top_Right,
-			float_offset = {x_right, y_top},
-			style = {text_color = muted, font_size_dip = f32(12)},
-			text = tr,
-		})
-		hud := fmt.tprintf("W %.0f / L %.0f   %.2fx", vp.window.width, vp.window.center, vp.zoom)
-		if vp.probe_valid {
-			hud = fmt.tprintf("%s   (%d, %d) %.0f", hud, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
-		}
-		odui_core.leaf(cx, {
-			label = "vp-hud-bl",
-			flags = {.Floating, .Draw_Text},
-			size_spec = {odui_core.size_text(), odui_core.size_text()},
-			float_anchor = .Parent_Bottom_Left,
-			// Bottom anchors subtract the offset (vendor layout: y0 =
-			// parent_bottom - h - offset_y), so +8 puts the box 8 DIP
-			// above the pane's bottom edge. -20 here hung the HUD below
-			// the pane, over the status bar.
-			float_offset = {x_left, y_bottom},
-			style = {text_color = muted, font_size_dip = f32(12)},
-			text = hud,
-		})
-		_, unit := measure_distance({0, 0}, {100, 0}, frame.pixel_spacing, frame.spacing_kind)
-		scale_v := 100.0
-		if frame.spacing_kind != .None && frame.pixel_spacing[1] > 0 {
-			scale_v = 100.0 * frame.pixel_spacing[1]
-		}
-		odui_core.leaf(cx, {
-			label = "vp-hud-br",
-			flags = {.Floating, .Draw_Text},
-			size_spec = {odui_core.size_text(), odui_core.size_text()},
-			float_anchor = .Parent_Bottom_Right,
-			float_offset = {x_right, y_bottom},
-			style = {text_color = muted, font_size_dip = f32(12)},
-			text = fmt.tprintf("100 px = %.1f %s", scale_v, unit),
-		})
-	}
-
 	// Measurement vectors (P5): the length / angle overlay, drawn the same
 	// way paint_viewport drew it but in odui vector boxes. The odui box is
 	// in DIP and the viewport's zoom/pan live on `vp` (P4 wrote them
@@ -957,20 +869,151 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	// window edge was being dragged. Active 3 DIP primary, inactive 1 DIP grey.
 	if frame != nil && vp.gpu_ok {
 		bw: f32 = is_active ? 3 : 1
+		total := len(s.flips[i].frames)
+		scrub := is_active && total > 1
 		hl: odui_core.Box_Options
 		hl.label = "vp-border"
 		hl.salt = uintptr(800 + i)
 		hl.flags = {.Draw_Border}
 		hl.size_spec = {oui.SIZE_FILL, oui.SIZE_FILL}
 		hl.style = {border_color = bd, border_width = bw}
-		odui_core.push_box(cx, hl)
-		odui_core.pop_box(cx)
+		if scrub {
+			// Vertical scrubber inside the pane's right edge: a right-aligned
+			// child of the overlay, inset 4 DIP from the border.
+			hl.layout_axis = .Horizontal
+			hl.justify = .End
+			hl.padding = {0, 0, 4, 0}
+		}
+		if ov := odui_core.push_box(cx, hl); ov != nil {
+			if scrub {
+				track_opts: odui_core.Box_Options
+				track_opts.label = "vp-scrub-track"
+				track_opts.salt = uintptr(900 + i)
+				track_opts.flags = {.Clickable, .Draw_Bg}
+				track_opts.layout_axis = .Vertical
+				track_opts.size_spec = {odui_core.size_fixed(8), oui.SIZE_FILL}
+				track_opts.style = {
+					bg_color = odui_core.color_with_alpha(cx.theme.colors.fg, 0.20),
+					corner_radii = {3, 3, 3, 3},
+				}
+				if track := odui_core.push_box(cx, track_opts); track != nil {
+					// Drag/click scrub: pointer capture on the track lands
+					// before build, so the press frame maps too. The pointer's
+					// DIP y against the track's previous-frame rect selects the
+					// frame; show_entry_in installs it and marks the sidebar.
+					if cx.win.pointer_capture == track.id && .Left in cx.input.buttons_down {
+						tr := oui.response_of(cx, track.id).rect_dip
+						th := tr[3] - tr[1]
+						if th > 0.5 {
+							frac := clamp((my - tr[1]) / th, 0, 1)
+							idx := clamp(int(math.round(f64(frac) * f64(total - 1))), 0, total - 1)
+							if idx != s.flips[i].cursor {
+								s.flips[i].cursor = idx
+								show_entry_in(s, s.flips[i].frames[idx], i)
+							}
+						}
+					}
+					cur := clamp(s.flips[i].cursor, 0, total - 1)
+					if cur > 0 {
+						odui_core.leaf(cx, {
+							size_spec = {oui.SIZE_FILL, oui.fill(f32(cur))},
+						})
+					}
+					odui_core.leaf(cx, {
+						flags = {.Draw_Bg},
+						size_spec = {oui.SIZE_FILL, odui_core.size_fixed(20)},
+						style = {bg_color = cx.theme.colors.primary, corner_radii = {3, 3, 3, 3}},
+					})
+					if total - 1 - cur > 0 {
+						odui_core.leaf(cx, {
+							size_spec = {oui.SIZE_FILL, oui.fill(f32(total - 1 - cur))},
+						})
+					}
+					odui_core.pop_box(cx)
+				}
+			}
+			odui_core.pop_box(cx)
+		}
 	}
 
 }
 
+// vp_hud_build draws the 4-corner clinical HUD as floating leaves anchored to
+// the per-pane wrapper column odu_pane pushes around vp_ext_build. Running
+// while that wrapper is the current box lets the leaves anchor to the pane
+// cell in the CURRENT frame instead of the vp box's post-fit image rect plus
+// previous-frame pane offsets, which drifted and jittered while a sidebar
+// splitter or the window edge was dragged.
+vp_hud_build :: proc(cx: ^oui.Context, s: ^App_State, i: int) {
+	frame := s.vframes[i]
+	if frame == nil do return
+	vp := &s.viewports[i]
+	pad := f32(12)
+	pad_y := f32(8)
+	fg := cx.theme.colors.fg
+	muted := cx.theme.colors.fg_muted
+	// Directory mode leaves s.path empty (only CLI file loads set it);
+	// fall back to the frame's own file so the corner label still names
+	// the slice on screen.
+	name_src := s.path
+	if name_src == "" do name_src = frame.key.file
+	odui_core.leaf(cx, {
+		label = "vp-hud-tl",
+		flags = {.Floating, .Draw_Text},
+		size_spec = {odui_core.size_text(), odui_core.size_text()},
+		float_anchor = .Parent_Top_Left,
+		float_offset = {pad, pad_y},
+		style = {text_color = fg, font_size_dip = f32(13)},
+		text = short_name(name_src),
+	})
+	tr := fmt.tprintf("%dx%d  %d-bit %v", frame.info.cols, frame.info.rows,
+		frame.info.bits_stored, frame.info.photometric)
+	odui_core.leaf(cx, {
+		label = "vp-hud-tr",
+		flags = {.Floating, .Draw_Text},
+		size_spec = {odui_core.size_text(), odui_core.size_text()},
+		float_anchor = .Parent_Top_Right,
+		float_offset = {pad, pad_y},
+		style = {text_color = muted, font_size_dip = f32(12)},
+		text = tr,
+	})
+	hud := fmt.tprintf("W %.0f / L %.0f   %.2fx", vp.window.width, vp.window.center, vp.zoom)
+	if total := len(s.flips[i].frames); total > 0 {
+		hud = fmt.tprintf("%d/%d   %s", s.flips[i].cursor + 1, total, hud)
+	}
+	if vp.probe_valid {
+		hud = fmt.tprintf("%s   (%d, %d) %.0f", hud, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
+	}
+	odui_core.leaf(cx, {
+		label = "vp-hud-bl",
+		flags = {.Floating, .Draw_Text},
+		size_spec = {odui_core.size_text(), odui_core.size_text()},
+		float_anchor = .Parent_Bottom_Left,
+		// Bottom anchors subtract the offset (vendor layout: y0 =
+		// parent_bottom - h - offset_y), so +8 puts the box 8 DIP
+		// above the pane's bottom edge.
+		float_offset = {pad, pad_y},
+		style = {text_color = muted, font_size_dip = f32(12)},
+		text = hud,
+	})
+	_, unit := measure_distance({0, 0}, {100, 0}, frame.pixel_spacing, frame.spacing_kind)
+	scale_v := 100.0
+	if frame.spacing_kind != .None && frame.pixel_spacing[1] > 0 {
+		scale_v = 100.0 * frame.pixel_spacing[1]
+	}
+	odui_core.leaf(cx, {
+		label = "vp-hud-br",
+		flags = {.Floating, .Draw_Text},
+		size_spec = {odui_core.size_text(), odui_core.size_text()},
+		float_anchor = .Parent_Bottom_Right,
+		float_offset = {pad, pad_y},
+		style = {text_color = muted, font_size_dip = f32(12)},
+		text = fmt.tprintf("100 px = %.1f %s", scale_v, unit),
+	})
+}
+
 // odu_measure_label floats one overlay text at `at` (parent-relative DIP),
-// the same floating-leaf pattern vp_ext_build's HUD uses.
+// the same floating-leaf pattern vp_hud_build uses.
 @(private)
 odu_measure_label :: proc(cx: ^oui.Context, text: string, at: [2]f32, color: [4]f32) {
 	odui_core.leaf(cx, {

@@ -9,8 +9,8 @@ rem The exe name is not cosmetic. Windows Game Bar matches running processes aga
 rem Microsoft-shipped game list by file name, and "nautilus.exe" collides with an entry
 rem there. A match makes Windows ask for the game overlay; on a machine without Xbox Game
 rem Bar that request fails into the "ms-gamingoverlay" protocol prompt. Keep this name
-rem distinct from any game title.
-set OUT=nautilus-viewer.exe
+rem naut-viewer.exe; never rename it to nautilus.exe.
+set OUT=naut-viewer.exe
 set RES=assets\nautilus.res
 
 rem --- exe icon ---------------------------------------------------------------

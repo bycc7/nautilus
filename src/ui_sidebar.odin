@@ -2,9 +2,8 @@ package nautilus
 
 import "core:fmt"
 
-// Task 9: 左侧紧凑树（设计 g2-a）。Patient → Study → Series → [Frame]
-// 展平成一个行列表，交给 `virtual_list` 渲染；帧行只持有索引，标签在
-// 行构建器里现拼，所以展开 690 帧不会产生 690 次堆分配。
+// Task 9: 左侧紧凑树（设计 g2-a）。Patient → Study → Series 展平成
+// 一个行列表，交给 `virtual_list` 渲染；序列是叶子行，标签带总帧数。
 
 Sidebar_Row_Kind :: enum u8 {
 	Patient,
@@ -16,9 +15,8 @@ Sidebar_Row_Kind :: enum u8 {
 Sidebar_Row :: struct {
 	kind: Sidebar_Row_Kind,
 	// label is preformatted for the header rows (patient / study / series),
-	// whose count is bounded by the scan. Frame rows leave it "" and format
-	// from entries[entry] in the row builder — visible rows only. Strings
-	// are owned by the caller's allocator; sidebar_destroy_rows frees them.
+	// whose count is bounded by the scan. Strings are owned by the caller's
+	// allocator; sidebar_destroy_rows frees them.
 	label: string,
 	patient: u32,
 	study:  u32,
@@ -62,15 +60,16 @@ series_row_h :: proc() -> f32 { return scl(48) }
 frame_row_h :: proc() -> f32 { return scl(24) }
 
 // sidebar_build_rows flattens the tree into renderable rows. Every series
-// is one card (modality badge, description, geometry, cursor, slice bar);
-// its frames are listed only when the series is expanded.
+// is one leaf card (modality badge, description, geometry, cursor, slice
+// bar) whose label carries its image count.
 sidebar_build_rows :: proc(tree: ^Study_Tree, expanded: ^map[Series_Key]bool, allocator := context.allocator) -> []Sidebar_Row {
 	return sidebar_build_rows_ex(tree, expanded, nil, nil, allocator)
 }
 
 // sidebar_build_rows_ex folds the patient and study levels too:
 // patient_closed/study_closed mark collapsed nodes (absent = open, nil =
-// everything open). Series use `expanded` as before (absent = closed).
+// everything open). Series are leaves; `expanded` is accepted for callers
+// but no longer produces child rows.
 sidebar_build_rows_ex :: proc(tree: ^Study_Tree, expanded: ^map[Series_Key]bool, patient_closed: ^map[u32]bool, study_closed: ^map[u32]bool, allocator := context.allocator) -> []Sidebar_Row {
 	rows: [dynamic]Sidebar_Row
 	for patient, pi in tree.patients {
@@ -97,13 +96,11 @@ sidebar_build_rows_ex :: proc(tree: ^Study_Tree, expanded: ^map[Series_Key]bool,
 			if !s_open do continue
 			for sci in 0 ..< len(study.series) {
 				ser := &study.series[sci]
-				key := Series_Key{study = si, series = u32(sci)}
-				open := expanded != nil && expanded[key]
-				label := ser.description
-				if label == "" {
-					label = fmt.aprintf("序列 %d", ser.number, allocator = allocator)
+				label: string
+				if ser.description == "" {
+					label = fmt.aprintf("序列 %d (%d)", ser.number, len(ser.frames), allocator = allocator)
 				} else {
-					label = fmt.aprintf("%s", label, allocator = allocator)
+					label = fmt.aprintf("%s (%d)", ser.description, len(ser.frames), allocator = allocator)
 				}
 				append(&rows, Sidebar_Row{
 					kind = .Series,
@@ -111,18 +108,7 @@ sidebar_build_rows_ex :: proc(tree: ^Study_Tree, expanded: ^map[Series_Key]bool,
 					patient = u32(pi),
 					study = si,
 					series = u32(sci),
-					expanded = open,
 				})
-				if !open do continue
-				for fi in ser.frames {
-					append(&rows, Sidebar_Row{
-						kind = .Frame,
-						patient = u32(pi),
-						study = si,
-						series = u32(sci),
-						entry = fi,
-					})
-				}
 			}
 		}
 	}

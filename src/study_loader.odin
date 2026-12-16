@@ -486,10 +486,6 @@ build_tree :: proc(tree: ^Study_Tree, results: []Scan_Result) {
 	// time: the placement the frame fill needs before the sort moves cards.
 	series_loc: [dynamic][2]u32
 	defer delete(series_loc)
-	// study_patient keeps the patient key per study so the patient index can
-	// be remapped after the patient list is sorted.
-	study_patient: [dynamic]Patient_Key
-	defer delete(study_patient)
 
 	for r in results {
 		pkey := Patient_Key{trim_value(r.patient_id), trim_value(r.patient_name)}
@@ -520,7 +516,6 @@ build_tree :: proc(tree: ^Study_Tree, results: []Scan_Result) {
 				patient = pi,
 			})
 			append(&series_cursor, 0)
-			append(&study_patient, pkey)
 		}
 		studies[si].count += 1
 
@@ -620,6 +615,12 @@ build_tree :: proc(tree: ^Study_Tree, results: []Scan_Result) {
 
 	// Patient layer: sort the cards (name, unknown last), remap each
 	// study's patient index, then attach the studies in their final order.
+	// Each study still carries its pre-sort patient index, which moved with
+	// it through the study sort; snapshot the old patient keys by index
+	// before reordering the patient list so the remap uses the right key.
+	old_patient_keys := make([]Patient_Key, len(patients))
+	defer delete(old_patient_keys)
+	for p, i in patients do old_patient_keys[i] = Patient_Key{p.id, p.name}
 	slice.sort_by(patients[:], proc(a, b: Patient_Node) -> bool {
 		if a.name != b.name {
 			if a.name == "" do return false
@@ -632,7 +633,8 @@ build_tree :: proc(tree: ^Study_Tree, results: []Scan_Result) {
 	defer delete(new_patient_index)
 	for p, i in patients do new_patient_index[Patient_Key{p.id, p.name}] = u32(i)
 	for si in 0 ..< len(studies) {
-		if pi, ok := new_patient_index[study_patient[si]]; ok do studies[si].patient = pi
+		old_key := old_patient_keys[studies[si].patient]
+		if pi, ok := new_patient_index[old_key]; ok do studies[si].patient = pi
 	}
 	counts := make([]int, len(patients))
 	defer delete(counts)

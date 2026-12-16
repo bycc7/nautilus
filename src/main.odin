@@ -161,10 +161,9 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 	opts: odui_core.Box_Options
 	opts.label = vertical ? "divider-v" : "divider-h"
 	opts.salt = vertical ? 0x5D1 : 0x5D2
-	// Vertical (sidebar) splitter: 5 DIP hit strip, transparent so it blends
-	// with the sidebar background (a surface-filled strip read as a wide
-	// gap between the tree and the pane). The 1 DIP line hugs the far edge,
-	// against the black pane. The horizontal grid divider keeps its 9 DIP
+	// Vertical (sidebar) splitter: 4 DIP transparent hit strip so it blends
+	// with the sidebar background, with no border line: the tree and the
+	// pane touch directly. The horizontal grid divider keeps its 9 DIP
 	// black strip with a centred line between two black panes.
 	if vertical {
 		opts.flags = {.Clickable}
@@ -176,7 +175,7 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 	}
 	opts.align = .Center
 	if vertical {
-		opts.size_spec = {odui_core.size_fixed(5), oui.SIZE_FILL}
+		opts.size_spec = {odui_core.size_fixed(4), oui.SIZE_FILL}
 		opts.cursor = .Resize_EW
 	} else {
 		opts.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(9)}
@@ -185,13 +184,12 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 	b := odui_core.push_box(cx, opts)
 	if b == nil do return
 	defer odui_core.pop_box(cx)
-	{
+	if !vertical {
 		line: odui_core.Box_Options
-		line.label = vertical ? "divider-v-line" : "divider-h-line"
-		line.salt = vertical ? 0x5D3 : 0x5D4
+		line.label = "divider-h-line"
+		line.salt = 0x5D4
 		line.flags = {.Draw_Bg}
-		line.size_spec = vertical ? {odui_core.size_fixed(1), oui.SIZE_FILL} :
-			{oui.SIZE_FILL, odui_core.size_fixed(1)}
+		line.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(1)}
 		line.style = {bg_color = cx.theme.colors.border}
 		if lb := odui_core.push_box(cx, line); lb != nil {
 			odui_core.pop_box(cx)
@@ -235,8 +233,8 @@ odu_divider :: proc(cx: ^oui.Context, s: ^App_State, vertical: bool) {
 	}
 }
 
-// odu_layout_grid builds the 1x1 / 1x3 / 2x2 pane tree for s.layout, with a
-// draggable divider between stacked rows.
+// odu_layout_grid builds the 1x1 / 1x3 / 2x2 pane tree for s.layout. Panes in
+// every layout touch directly with no divider strip.
 odu_layout_grid :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State) {
 	switch s.layout {
 	case .Single:
@@ -245,8 +243,10 @@ odu_layout_grid :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State) {
 		}
 	case .Two:
 		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
+			// No divider between the stacked panes: both fill the column
+			// and split the height evenly, touching directly like Quad's
+			// row junction.
 			odu_pane(cx, win, s, &odu_gesture, 0)
-			odu_divider(cx, s, false)
 			odu_pane(cx, win, s, &odu_gesture, 1)
 		}
 	case .Quad:
@@ -343,7 +343,7 @@ odu_outline_rows :: proc(s: ^App_State, alloc := context.temp_allocator) -> []ou
 		rows[i] = oui.Outline_Row{
 			label        = label,
 			depth        = depth,
-			has_children = r.kind == .Patient || r.kind == .Study || r.kind == .Series,
+			has_children = r.kind == .Patient || r.kind == .Study,
 			expanded     = r.expanded,
 		}
 	}
@@ -582,6 +582,7 @@ odu_pane :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_Gestu
 		// corner anchors).
 		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
 			vp_ext_build(cx, win, s, g, i)
+			vp_hud_build(cx, s, i)
 		}
 		return
 	}
@@ -774,7 +775,7 @@ main :: proc() {
 
 	if len(args) >= 2 && args[1] == "--self-test" {
 		if len(args) < 3 {
-			fmt.eprintln("usage: nautilus-viewer --self-test <file>...")
+			fmt.eprintln("usage: naut-viewer --self-test <file>...")
 			os.exit(2)
 		}
 		os.exit(self_test(args[2:]))
