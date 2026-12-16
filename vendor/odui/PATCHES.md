@@ -54,3 +54,6 @@ P3 注意：本审计不覆盖 P1 场景 B 发现的 `gpu_update_texture` 全量
 - 问题：① 滚动条预留槽用了 `SCROLLBAR_W + 2*SCROLLBAR_INSET`（10 DIP），而滚动条轨道实际只占 `W + INSET`（8 DIP），多出 2 DIP 死空白；② 应用层由程序改 `selected`（点击窗格同步序列/帧高亮）时，若目标行不在虚拟列表当前窗口内，列表不会滚动，用户看不到任何高亮（选中项在视口外）。
 - 补丁：① `scroll_gutter` 改为 `SCROLLBAR_W + SCROLLBAR_INSET`；② `Outline_State` 增加 `revealed`/`prev_view`，在 `push_vlist` 之前发现 `selected` 变化且有上一帧 view 时调用 `vlist_scroll_to_row` 并记录 `revealed`，使新窗口当帧生效（首次帧句柄为 0 时延后一帧重试），`push_vlist` 后保存当前 view。
 - 验收：`odin build` 退出 0、`odin test` 166/166；2×2 合成点击左下面板后侧栏自动滚动到并高亮对应序列（`_myct_type=PAN_`），右侧标签面板同步切换（DICOM Tags 110 → 68）。
+- 文件：`core/outline.odin`（树单元 chevron 与标签间距）
+- 问题：24×24 DIP 的展开箭头盒 + 4 DIP 单元 gap 让箭头图形与文字间留出约 9 DIP 空白。
+- 补丁：chevron 盒 24×20 DIP（高度保留 24 的点击区），树单元 `gap` 4→0，无子级占位 16→20 保持层级对齐。

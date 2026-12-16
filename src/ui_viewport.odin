@@ -869,73 +869,73 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	// window edge was being dragged. Active 3 DIP primary, inactive 1 DIP grey.
 	if frame != nil && vp.gpu_ok {
 		bw: f32 = is_active ? 3 : 1
-		total := len(s.flips[i].frames)
-		scrub := is_active && total > 1
 		hl: odui_core.Box_Options
 		hl.label = "vp-border"
 		hl.salt = uintptr(800 + i)
 		hl.flags = {.Draw_Border}
 		hl.size_spec = {oui.SIZE_FILL, oui.SIZE_FILL}
 		hl.style = {border_color = bd, border_width = bw}
-		if scrub {
-			// Vertical scrubber inside the pane's right edge: a right-aligned
-			// child of the overlay, inset 4 DIP from the border.
-			hl.layout_axis = .Horizontal
-			hl.justify = .End
-			hl.padding = {0, 0, 4, 0}
-		}
 		if ov := odui_core.push_box(cx, hl); ov != nil {
-			if scrub {
-				track_opts: odui_core.Box_Options
-				track_opts.label = "vp-scrub-track"
-				track_opts.salt = uintptr(900 + i)
-				track_opts.flags = {.Clickable, .Draw_Bg}
-				track_opts.layout_axis = .Vertical
-				track_opts.size_spec = {odui_core.size_fixed(8), oui.SIZE_FILL}
-				track_opts.style = {
-					bg_color = odui_core.color_with_alpha(cx.theme.colors.fg, 0.20),
-					corner_radii = {3, 3, 3, 3},
-				}
-				if track := odui_core.push_box(cx, track_opts); track != nil {
-					// Drag/click scrub: pointer capture on the track lands
-					// before build, so the press frame maps too. The pointer's
-					// DIP y against the track's previous-frame rect selects the
-					// frame; show_entry_in installs it and marks the sidebar.
-					if cx.win.pointer_capture == track.id && .Left in cx.input.buttons_down {
-						tr := oui.response_of(cx, track.id).rect_dip
-						th := tr[3] - tr[1]
-						if th > 0.5 {
-							frac := clamp((my - tr[1]) / th, 0, 1)
-							idx := clamp(int(math.round(f64(frac) * f64(total - 1))), 0, total - 1)
-							if idx != s.flips[i].cursor {
-								s.flips[i].cursor = idx
-								show_entry_in(s, s.flips[i].frames[idx], i)
-							}
-						}
-					}
-					cur := clamp(s.flips[i].cursor, 0, total - 1)
-					if cur > 0 {
-						odui_core.leaf(cx, {
-							size_spec = {oui.SIZE_FILL, oui.fill(f32(cur))},
-						})
-					}
-					odui_core.leaf(cx, {
-						flags = {.Draw_Bg},
-						size_spec = {oui.SIZE_FILL, odui_core.size_fixed(20)},
-						style = {bg_color = cx.theme.colors.primary, corner_radii = {3, 3, 3, 3}},
-					})
-					if total - 1 - cur > 0 {
-						odui_core.leaf(cx, {
-							size_spec = {oui.SIZE_FILL, oui.fill(f32(total - 1 - cur))},
-						})
-					}
-					odui_core.pop_box(cx)
-				}
-			}
 			odui_core.pop_box(cx)
 		}
 	}
 
+}
+
+// vp_scrub_build is the frame scrubber for the active pane's multi-frame
+// series. odu_pane calls it from a dedicated 12 DIP lane OUTSIDE the pane
+// box (to the right of the pane border), so the scrubber no longer overlays
+// the image; the lane is reserved for every pane whose series has several
+// frames so switching the active pane does not resize anything.
+vp_scrub_build :: proc(cx: ^oui.Context, s: ^App_State, i: int) {
+	total := len(s.flips[i].frames)
+	if total <= 1 || s.vframes[i] == nil do return
+	my := cx.input.mouse_pos[1] / max(cx.dpi_scale, 0.01)
+	track_opts: odui_core.Box_Options
+	track_opts.label = "vp-scrub-track"
+	track_opts.salt = uintptr(900 + i)
+	track_opts.flags = {.Clickable, .Draw_Bg}
+	track_opts.layout_axis = .Vertical
+	track_opts.size_spec = {odui_core.size_fixed(8), oui.SIZE_FILL}
+	track_opts.style = {
+		bg_color = odui_core.color_with_alpha(cx.theme.colors.fg, 0.20),
+		corner_radii = {3, 3, 3, 3},
+	}
+	if track := odui_core.push_box(cx, track_opts); track != nil {
+		// Drag/click scrub: pointer capture on the track lands before build,
+		// so the press frame maps too. The pointer's DIP y against the track's
+		// previous-frame rect selects the frame; show_entry_in installs it and
+		// marks the sidebar.
+		if cx.win.pointer_capture == track.id && .Left in cx.input.buttons_down {
+			tr := oui.response_of(cx, track.id).rect_dip
+			th := tr[3] - tr[1]
+			if th > 0.5 {
+				frac := clamp((my - tr[1]) / th, 0, 1)
+				idx := clamp(int(math.round(f64(frac) * f64(total - 1))), 0, total - 1)
+				if idx != s.flips[i].cursor {
+					s.flips[i].cursor = idx
+					show_entry_in(s, s.flips[i].frames[idx], i)
+				}
+			}
+		}
+		cur := clamp(s.flips[i].cursor, 0, total - 1)
+		if cur > 0 {
+			odui_core.leaf(cx, {
+				size_spec = {oui.SIZE_FILL, oui.fill(f32(cur))},
+			})
+		}
+		odui_core.leaf(cx, {
+			flags = {.Draw_Bg},
+			size_spec = {oui.SIZE_FILL, odui_core.size_fixed(20)},
+			style = {bg_color = cx.theme.colors.primary, corner_radii = {3, 3, 3, 3}},
+		})
+		if total - 1 - cur > 0 {
+			odui_core.leaf(cx, {
+				size_spec = {oui.SIZE_FILL, oui.fill(f32(total - 1 - cur))},
+			})
+		}
+		odui_core.pop_box(cx)
+	}
 }
 
 // vp_hud_build draws the 4-corner clinical HUD as floating leaves anchored to

@@ -575,14 +575,24 @@ odu_pane :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_Gestu
 	frame := s.vframes[i]
 	has_content := frame != nil && (s.status == .Ready || s.vframes[i] != nil && i == s.active_vp)
 	if has_content || s.status == .Loading || s.status == .Failed {
-		// Per-pane container: the vp box's own rect becomes the Contain-
-		// fitted image rect after layout, and the grid row/col containers
-		// can span sibling panes, so the pane's cell rect comes from this
-		// wrapper's parent rect (used for the pane highlight and the HUD
-		// corner anchors).
-		if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
-			vp_ext_build(cx, win, s, g, i)
-			vp_hud_build(cx, s, i)
+		// Pane cell: the pane itself (vp box + HUD wrapper column) and, when
+		// the pane's series has several frames, a 12 DIP scrubber lane
+		// OUTSIDE the pane border. The lane is reserved for every multi-frame
+		// pane (only the active one draws its scrollbar) so switching the
+		// active pane never resizes the panes.
+		if oui.row(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
+			if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 0}) {
+				vp_ext_build(cx, win, s, g, i)
+				vp_hud_build(cx, s, i)
+			}
+			if len(s.flips[i].frames) > 1 {
+				if oui.col(cx, {size = {odui_core.size_fixed(12), oui.fill(1)},
+				                gap = 0, align = .Center}) {
+					if i == s.active_vp {
+						vp_scrub_build(cx, s, i)
+					}
+				}
+			}
 		}
 		return
 	}

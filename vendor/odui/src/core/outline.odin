@@ -250,7 +250,7 @@ outline_table :: proc(
 			// it. Content height is now exactly the chevron height, so both
 			// centre on the row.
 			padding     = {4, 4, 10, 4},
-			gap         = 4,
+			gap         = 0,
 			align       = .Center,
 			flags       = {.Clip},
 		}, loc)
@@ -264,9 +264,11 @@ outline_table :: proc(
 			chev := push_box(cx, {
 				label     = "outline-chevron",
 				salt      = uintptr(row),
-				// Nautilus patch: 24 DIP hit area (was 16) - a 16 px chevron
-				// is easy to miss with a real mouse; row height is 32.
-				size_spec = {size_fixed(24), size_fixed(24)},
+				// Nautilus patch: 20 x 24 DIP hit area (was 16x16, then
+				// 24x24). The 24 DIP width left 5 DIP of dead space between
+				// the 14 DIP glyph and the label; 20 keeps a usable hit
+				// area while trimming the arrow-to-text gap (cell gap 4->0).
+				size_spec = {size_fixed(20), size_fixed(24)},
 				align     = .Center,
 				justify   = .Center,
 				flags     = {.Clickable},
@@ -279,7 +281,7 @@ outline_table :: proc(
 			}
 			pop_box(cx)
 		} else {
-			_ = leaf(cx, {label = "outline-chevron-pad", size_spec = {size_fixed(16), size_fixed(16)}}, loc)
+			_ = leaf(cx, {label = "outline-chevron-pad", size_spec = {size_fixed(20), size_fixed(20)}}, loc)
 		}
 		t := label(cx, row_data.label, .Body)
 		if t != nil {
