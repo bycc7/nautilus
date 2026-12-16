@@ -859,11 +859,37 @@ main :: proc() {
 // directory scans and frame decodes through odui jobs, and
 // installs the P6 shortcut bindings.
 odu_app_init :: proc(cx: ^odui_core.App, win: ^oui.Window, data: rawptr) {
-	_ = win
+	odu_set_window_icon(win)
 	odu_app_set(cx)
 	g_start_ptr = (^App_State)(data)
 	odu_install_shortcuts(cx)
 	cx.shortcut_handler = odu_shortcut_handler
+}
+
+// odu_set_window_icon gives the title bar (ICON_SMALL) and Alt+Tab / taskbar
+// button (ICON_BIG) the exe's icon resource. odui registers its window class
+// with no hIcon and never sends WM_SETICON, so without this Windows draws the
+// generic default window icon even though Explorer reads the exe resource.
+// Resource id 1 is assets/nautilus.rc: `1 ICON "nautilus.ico"`.
+odu_set_window_icon :: proc(win: ^oui.Window) {
+	hwnd := win32.HWND(win.native_handle)
+	if hwnd == nil {
+		return
+	}
+	hinst := win32.HINSTANCE(win32.GetModuleHandleW(nil))
+	res := transmute(win32.LPCWSTR)(uintptr(1))
+	big := win32.LoadImageW(hinst, res, win32.IMAGE_ICON,
+		win32.GetSystemMetrics(win32.SM_CXICON), win32.GetSystemMetrics(win32.SM_CYICON),
+		win32.LR_SHARED)
+	small := win32.LoadImageW(hinst, res, win32.IMAGE_ICON,
+		win32.GetSystemMetrics(win32.SM_CXSMICON), win32.GetSystemMetrics(win32.SM_CYSMICON),
+		win32.LR_SHARED)
+	if uintptr(big) != 0 {
+		win32.SendMessageW(hwnd, win32.WM_SETICON, win32.WPARAM(1), win32.LPARAM(uintptr(big)))
+	}
+	if uintptr(small) != 0 {
+		win32.SendMessageW(hwnd, win32.WM_SETICON, win32.WPARAM(0), win32.LPARAM(uintptr(small)))
+	}
 }
 
 // theme_odui_dark is Nautilus's variant of odui_core.theme_odui_dark: the

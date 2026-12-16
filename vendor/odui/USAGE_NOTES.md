@@ -44,3 +44,31 @@ multiply BOTH `rgb` and `a` by that coverage before returning from
 half-pixel boundaries. Snapping happens at emit time only: layout, hit
 testing and caret placement still use the fractional `b.rect`. Do not snap
 `b.rect` itself.
+
+## Window icon (title bar / running taskbar button)
+
+`platform/win32/window.odin` registers `ODUI_Window_Class` with no `hIcon`
+and never sends `WM_SETICON`, so Windows draws the generic default window
+icon in the title bar and on the running taskbar button, even when the exe
+carries an icon resource (Explorer and pinned shortcuts read the exe
+resource directly, so they look correct and the gap is easy to miss). The
+SDL-based version of Nautilus called `SDL_SetWindowIcon`; the odui port
+dropped that call and hit exactly this.
+
+Fix in the app's `on_init` (the `Window` handle is already created there;
+`native_handle` is the HWND):
+
+```odin
+res := transmute(win32.LPCWSTR)(uintptr(1)) // rc: 1 ICON "app.ico"
+hinst := win32.HINSTANCE(win32.GetModuleHandleW(nil))
+big := win32.LoadImageW(hinst, res, win32.IMAGE_ICON,
+    win32.GetSystemMetrics(win32.SM_CXICON), win32.GetSystemMetrics(win32.SM_CYICON), win32.LR_SHARED)
+small := win32.LoadImageW(hinst, res, win32.IMAGE_ICON,
+    win32.GetSystemMetrics(win32.SM_CXSMICON), win32.GetSystemMetrics(win32.SM_CYSMICON), win32.LR_SHARED)
+win32.SendMessageW(hwnd, win32.WM_SETICON, 1, win32.LPARAM(uintptr(big)))   // ICON_BIG
+win32.SendMessageW(hwnd, win32.WM_SETICON, 0, win32.LPARAM(uintptr(small))) // ICON_SMALL
+```
+
+`ICON_BIG` / `ICON_SMALL` / `IDI_*` constants are not exported by
+`core:sys/windows`; the values are 1 and 0. Nautilus does this in
+`odu_set_window_icon` (src/main.odin).
