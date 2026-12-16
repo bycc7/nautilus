@@ -3,11 +3,13 @@
 
 The viewer needs a window icon; Skald gives us `SDL_SetWindowIcon`, which
 wants pixels. The project has no SVG parser and pulling one in for a single
-static icon is not worth it, so this script flattens the one path the file
+static icon is not worth it, so this script flattens the paths the file
 contains and bakes the result into `src/app_icon.odin`.
 
 The SVG uses only M/C/c/L/l/S/s/z (move, cubic, line, smooth cubic, close), so the parser here is
-exact rather than approximate. Run from the repo root:
+exact rather than approximate. Multiple <path> elements share one flat colour;
+a non-square viewBox is fitted into the square icon and centred. Run from the
+repo root:
 
     python tools/svg_to_icon.py naut-01.svg 256 > src/app_icon.odin
 
@@ -128,11 +130,20 @@ def flatten(d, steps=24):
 
 # --- scanline fill with 4x4 supersampling -----------------------------------
 
-def rasterise(polys, size, view=1024.0, samples=4):
-    """Return an alpha coverage grid (0..1) of `size` x `size`."""
-    scale = size / view
+def rasterise(polys, size, view=1024.0, samples=4, view_h=None, min_x=0.0, min_y=0.0):
+    """Return an alpha coverage grid (0..1) of `size` x `size`.
+
+    `view`/`view_h` are the viewBox extents; non-square artwork is fitted
+    uniformly into the square and centred.
+    """
+    vw = view
+    vh = view if view_h is None else view_h
+    scale = size / max(vw, vh)
+    off_x = (size - vw * scale) / 2.0
+    off_y = (size - vh * scale) / 2.0
     # Flatten once in device space.
-    dev = [[(px * scale, py * scale) for px, py in poly] for poly in polys]
+    dev = [[((px - min_x) * scale + off_x, (py - min_y) * scale + off_y)
+            for px, py in poly] for poly in polys]
 
     # Even-odd or nonzero? The artwork is one self-intersecting path drawn
     # with the default (nonzero) rule; even-odd would punch holes in the
@@ -213,7 +224,8 @@ app_icon_rgba :: proc(allocator := context.allocator) -> (rgba: []u8, ok: bool) 
 '''
 
 
-def write_ico(path, polys, view, sizes=(16, 24, 32, 48, 64, 128, 256)):
+def write_ico(path, polys, view, sizes=(16, 24, 32, 48, 64, 128, 256),
+              view_h=None, min_x=0.0, min_y=0.0):
     """Write a multi-size .ico (PNG-compressed entries, Vista and later)."""
     import struct
     from PIL import Image
@@ -221,7 +233,7 @@ def write_ico(path, polys, view, sizes=(16, 24, 32, 48, 64, 128, 256)):
 
     images = []
     for sz in sizes:
-        cov = rasterise(polys, sz, view)
+        cov = rasterise(polys, sz, view, view_h=view_h, min_x=min_x, min_y=min_y)
         img = Image.new("RGBA", (sz, sz))
         px = []
         for row in cov:
@@ -264,12 +276,24 @@ def main():
         if a.startswith("--color="):
             override = a.split("=", 1)[1]
     svg = open(src, encoding="utf-8").read()
-    d = re.search(r'<path[^>]*\sd="([^"]+)"', svg).group(1)
+    paths = re.findall(r'<path\b[^>]*\sd="([^"]+)"', svg)
+    if not paths:
+        raise ValueError(f"no <path> elements in {src}")
     fill = re.search(r'fill="(#[0-9A-Fa-f]{6})"', svg)
     hexcolor = override or (fill.group(1) if fill else "#127cc8")
     r, g, b = (int(hexcolor[i:i + 2], 16) for i in (1, 3, 5))
 
-    polys = flatten(d)
+    vb = re.search(r'viewBox="([^"]+)"', svg)
+    if vb:
+        parts = [float(v) for v in re.split(r"[ ,]+", vb.group(1).strip())]
+        min_x, min_y, view_w, view_h = parts
+    else:
+        min_x = min_y = 0.0
+        view_w = view_h = 1024.0
+
+    polys = []
+    for d in paths:
+        polys.extend(flatten(d))
 
     global ICO_RGB
     ICO_RGB = (r, g, b)
@@ -279,11 +303,11 @@ def main():
         if a.startswith("--ico="):
             ico = a.split("=", 1)[1]
     if ico:
-        write_ico(ico, polys, 1024.0)
+        write_ico(ico, polys, view_w, view_h=view_h, min_x=min_x, min_y=min_y)
         print(f"wrote {ico}", file=sys.stderr)
         return
 
-    cov = rasterise(polys, size)
+    cov = rasterise(polys, size, view_w, view_h=view_h, min_x=min_x, min_y=min_y)
 
     # The artwork is one flat colour, so only coverage varies: store the
     # alpha plane and paint the colour at load time. That is 1/4 the bytes
