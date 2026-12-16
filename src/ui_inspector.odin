@@ -300,6 +300,7 @@ Inspector_State :: struct {
 	has_diag: bool,
 	// toast is the "已复制 ..." confirmation from a tag-row double click.
 	toast:      string, // owned
+	toast_open: bool,   // owned by oui.toast; true while the global toast shows
 	tag_last_row: int,  // last clicked row index, for double-click timing
 	tag_last_ms:  i64,
 	selected_row: int,  // row highlighted after a click / copy
@@ -364,7 +365,7 @@ inspector_load_for_frame :: proc(s: ^App_State, path: string, source: []u8) {
 // Inspector panel width, in unscaled units. The divider drags it within
 // [MIN, MAX]; the design default applies until the first drag.
 MIN_INSPECTOR_W :: 200
-MAX_INSPECTOR_W :: 560
+MAX_INSPECTOR_W :: 900
 DEFAULT_INSPECTOR_W :: 300
 
 inspector_width_of :: proc(s: App_State) -> f32 {

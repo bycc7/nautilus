@@ -565,6 +565,7 @@ update :: proc(s: App_State, m: Msg) -> App_State {
 				_ = clipboard_copy_text(c)
 				if ns.inspector.toast != "" do delete(ns.inspector.toast)
 				ns.inspector.toast = fmt.aprintf("已复制 %s", r.keyword)
+				ns.inspector.toast_open = true
 				ns.inspector.tag_last_row = -1
 				ns.inspector.toast_ms = now_ms
 				ns.inspector.selected_row = m.row
@@ -586,6 +587,7 @@ update :: proc(s: App_State, m: Msg) -> App_State {
 					delete(ns.inspector.toast)
 					ns.inspector.toast = ""
 				}
+				ns.inspector.toast_open = false
 			}
 			ns.inspector.tag_last_ms = now_ms
 		}

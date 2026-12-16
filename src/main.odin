@@ -109,6 +109,11 @@ odui_root_view :: proc(cx: ^oui.Context, data: rawptr) {
 		// Status bar: the same data source the old status bar read
 		// (status_telemetry / describe_state), one odui label.
 		odu_status_bar(cx, s)
+		// Global copy-confirmation toast, independent of the inspector
+		// panel so it shows even when the panel is hidden.
+		if s.inspector.toast != "" && s.inspector.toast_open {
+			oui.toast(cx, s.inspector.toast, &s.inspector.toast_open)
+		}
 	}
 
 	// OS picker (P6): a parked Open_Dialog/Open_Directory request runs its
@@ -820,7 +825,6 @@ main :: proc() {
 	}
 
 	g_start = state_init()
-	g_start.inspector.open = true
 	if len(args) >= 2 && !strings.has_prefix(args[1], "--") {
 		// Deferred: the worker command must be dispatched by the runtime,
 		// so the first frame issues it from init's state.

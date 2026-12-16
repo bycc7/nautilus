@@ -139,16 +139,6 @@ odu_inspector_tags :: proc(cx: ^oui.Context, s: ^App_State) {
 		odu_send(s, Msg{kind = .Inspector_Query})
 	}
 
-	// Copy confirmation: a tinted chip that fades after 2 s.
-	now_ms := time.tick_now()._nsec / 1_000_000
-	if s.inspector.toast != "" && toast_is_fresh(now_ms, s.inspector.toast_ms) {
-		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(22)}, gap = 0,
-		                pad = {4, 2, 4, 2}, align = .Center}) {
-			oui.text(cx, fmt.tprintf("✓  %s", s.inspector.toast),
-				{role = .Caption, color = cx.theme.colors.success})
-		}
-	}
-
 	// Header and rows share one spec: flex weights plus floors. The rows sit
 	// inside the virtual list, which reserves a scrollbar gutter, so the
 	// header carries the same spacer and the columns cannot drift.

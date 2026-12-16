@@ -140,7 +140,7 @@ divider_drag_works_in_scaled_pixels :: proc(t: ^testing.T) {
 		inspector_width_for_drag_scaled(300, 120, 1.2), 200.0)
 	// Clamping still applies on both ends.
 	testing.expect_value(t,
-		inspector_width_for_drag_scaled(540, -240, 1.2), 560.0)
+		inspector_width_for_drag_scaled(800, -600, 1.2), f32(MAX_INSPECTOR_W))
 	testing.expect_value(t,
 		inspector_width_for_drag_scaled(240, 240, 1.2), 200.0)
 }
