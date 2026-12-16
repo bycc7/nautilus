@@ -956,58 +956,104 @@ vp_hud_build :: proc(cx: ^oui.Context, s: ^App_State, i: int) {
 	// the slice on screen.
 	name_src := s.path
 	if name_src == "" do name_src = frame.key.file
-	odui_core.leaf(cx, {
-		label = "vp-hud-tl",
-		flags = {.Floating, .Draw_Text},
-		size_spec = {odui_core.size_text(), odui_core.size_text()},
-		float_anchor = .Parent_Top_Left,
-		float_offset = {pad, pad_y},
-		style = {text_color = fg, font_size_dip = f32(13)},
-		text = short_name(name_src),
-	})
-	tr := fmt.tprintf("%dx%d  %d-bit %v", frame.info.cols, frame.info.rows,
-		frame.info.bits_stored, frame.info.photometric)
-	odui_core.leaf(cx, {
-		label = "vp-hud-tr",
-		flags = {.Floating, .Draw_Text},
-		size_spec = {odui_core.size_text(), odui_core.size_text()},
-		float_anchor = .Parent_Top_Right,
-		float_offset = {pad, pad_y},
-		style = {text_color = muted, font_size_dip = f32(12)},
-		text = tr,
-	})
-	hud := fmt.tprintf("W %.0f / L %.0f   %.2fx", vp.window.width, vp.window.center, vp.zoom)
-	if total := len(s.flips[i].frames); total > 0 {
-		hud = fmt.tprintf("%d/%d   %s", s.flips[i].cursor + 1, total, hud)
+
+	// One pane-sized overlay holds a top and a bottom row, each with a
+	// left and a right label. The rows clamp their labels (the left one
+	// grows and ellipsizes, the right one caps at the inner width), so a
+	// narrow pane can never push an annotation past the pane edge. The
+	// overlay's extent is the wrapper's last published rect (current_box
+	// is the pane wrapper here); a floating box sizes against the window,
+	// not its parent, so fill(1) would not work.
+	wrap := oui.current_box(cx)
+	if wrap == nil do return
+	pr := oui.response_of(cx, wrap.id).rect_dip
+	pw := pr[2] - pr[0]
+	ph := pr[3] - pr[1]
+	// The wrapper rect is last frame's (build runs before layout), so a
+	// layout change shows up here one frame late. The app idles when no
+	// frame is due, so the last rendered frame would keep the old extent
+	// until the next input. Ask for one settle frame whenever this frame
+	// consumed input, the window size changed, or the rect moved.
+	win_px := cx.win.physical_size
+	if vp.hud_w != pw || vp.hud_h != ph ||
+	   vp.hud_win_w != f32(win_px[0]) || vp.hud_win_h != f32(win_px[1]) ||
+	   cx.input.mouse_event_count > 0 || cx.input.click_count > 0 || cx.input.key_count > 0 {
+		vp.hud_w = pw
+		vp.hud_h = ph
+		vp.hud_win_w = f32(win_px[0])
+		vp.hud_win_h = f32(win_px[1])
+		odui_core.request_frame_in(cx, 0)
 	}
-	if vp.probe_valid {
-		hud = fmt.tprintf("%s   (%d, %d) %.0f", hud, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
+	// Below ~64 DIP there is no room for two corner labels; a cell clamped
+	// to zero width would skip the vendor ellipsis and spill its text.
+	if pw <= 2 * pad + 40 || ph <= 2 * pad_y + 40 do return
+	inner_w := pw - 2 * pad
+	// The right label may take up to 60% of the inner width; the left one
+	// grows into what is left, so neither can starve the other to zero.
+	right_w := inner_w * 0.6
+
+	ov_opts: odui_core.Box_Options
+	ov_opts.label = "vp-hud"
+	ov_opts.salt = uintptr(i)
+	ov_opts.flags = {.Floating}
+	ov_opts.float_anchor = .Parent_Top_Left
+	ov_opts.float_offset = {0, 0}
+	ov_opts.size_spec = {odui_core.size_fixed(pw), odui_core.size_fixed(ph)}
+	ov_opts.padding = {pad, pad_y, pad, pad_y}
+	ov_opts.layout_axis = .Vertical
+	ov_opts.justify = .Space_Between
+	if ov := odui_core.push_box(cx, ov_opts); ov != nil {
+		defer odui_core.pop_box(cx)
+
+		tr := fmt.tprintf("%dx%d  %d-bit %v", frame.info.cols, frame.info.rows,
+			frame.info.bits_stored, frame.info.photometric)
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(18)}, gap = 8}) {
+			vp_hud_cell(cx, short_name(name_src), true, inner_w, fg, 13, uintptr(i) * 8)
+			vp_hud_cell(cx, tr, false, right_w, muted, 12, uintptr(i) * 8 + 1)
+		}
+
+		hud := fmt.tprintf("W %.0f / L %.0f   %.2fx", vp.window.width, vp.window.center, vp.zoom)
+		if total := len(s.flips[i].frames); total > 0 {
+			hud = fmt.tprintf("%d/%d   %s", s.flips[i].cursor + 1, total, hud)
+		}
+		if vp.probe_valid {
+			hud = fmt.tprintf("%s   (%d, %d) %.0f", hud, vp.probe_xy.x, vp.probe_xy.y, vp.probe_real)
+		}
+		_, unit := measure_distance({0, 0}, {100, 0}, frame.pixel_spacing, frame.spacing_kind)
+		scale_v := 100.0
+		if frame.spacing_kind != .None && frame.pixel_spacing[1] > 0 {
+			scale_v = 100.0 * frame.pixel_spacing[1]
+		}
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(18)}, gap = 8}) {
+			vp_hud_cell(cx, hud, true, inner_w, muted, 12, uintptr(i) * 8 + 2)
+			vp_hud_cell(cx, fmt.tprintf("100 px = %.1f %s", scale_v, unit), false, right_w, muted, 12, uintptr(i) * 8 + 3)
+		}
+	}
+}
+
+// vp_hud_cell is one corner label inside the HUD overlay: a grow cell whose
+// text ellipsizes against the row's remaining width, or a text cell capped
+// at the overlay's inner width. The label is the cell's OWN text, not a
+// child leaf: a Text_Content box measures its own text, so a cell that
+// only wraps a child measures 0 and the row reserves no width for it.
+@(private)
+vp_hud_cell :: proc(cx: ^oui.Context, label: string, grow: bool, max_w: f32, color: [4]f32, size: f32, salt: uintptr) {
+	spec := odui_core.size_text()
+	if grow {
+		spec = odui_core.size_grow(1, 0)
+	}
+	if max_w > 0 {
+		spec.max_dip = max_w
 	}
 	odui_core.leaf(cx, {
-		label = "vp-hud-bl",
-		flags = {.Floating, .Draw_Text},
-		size_spec = {odui_core.size_text(), odui_core.size_text()},
-		float_anchor = .Parent_Bottom_Left,
-		// Bottom anchors subtract the offset (vendor layout: y0 =
-		// parent_bottom - h - offset_y), so +8 puts the box 8 DIP
-		// above the pane's bottom edge.
-		float_offset = {pad, pad_y},
-		style = {text_color = muted, font_size_dip = f32(12)},
-		text = hud,
-	})
-	_, unit := measure_distance({0, 0}, {100, 0}, frame.pixel_spacing, frame.spacing_kind)
-	scale_v := 100.0
-	if frame.spacing_kind != .None && frame.pixel_spacing[1] > 0 {
-		scale_v = 100.0 * frame.pixel_spacing[1]
-	}
-	odui_core.leaf(cx, {
-		label = "vp-hud-br",
-		flags = {.Floating, .Draw_Text},
-		size_spec = {odui_core.size_text(), odui_core.size_text()},
-		float_anchor = .Parent_Bottom_Right,
-		float_offset = {pad, pad_y},
-		style = {text_color = muted, font_size_dip = f32(12)},
-		text = fmt.tprintf("100 px = %.1f %s", scale_v, unit),
+		label         = "vp-hud-cell",
+		salt          = salt,
+		flags         = {.Draw_Text},
+		size_spec     = {spec, odui_core.size_fixed(18)},
+		text_valign   = .Center,
+		text_overflow = .Ellipsis,
+		style         = {text_color = color, font_size_dip = size},
+		text          = label,
 	})
 }
 

@@ -613,6 +613,9 @@ text_input :: proc(
 	flat: bool = false,
 	height_dip: f32 = 0,
 	transparent: bool = false,
+	// Nautilus patch: extra right padding (DIP) so an icon drawn inside
+	// the field's right end never covers typed text.
+	trailing_dip: f32 = 0,
 	loc := #caller_location,
 ) -> Text_Input_Result {
 	the := cx.theme
@@ -632,7 +635,7 @@ text_input :: proc(
 		// would collapse to zero and make the field unclickable before the
 		// first keystroke.
 		size_spec   = {Size_Spec{kind = .Fixed, value = width_dip, min_dip = width_dip, max_dip = width_dip}, size_fixed(h)},
-		padding     = {8, 0, 8, 0},
+		padding     = {8, 0, 8 + trailing_dip, 0},
 		text_valign = .Center,
 		style       = {
 			bg_color        = transparent ? [4]f32{} : (flat ? the.colors.surface : the.colors.bg),

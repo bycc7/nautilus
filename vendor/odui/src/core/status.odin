@@ -295,7 +295,9 @@ toast :: proc(cx: ^Context, message: string, open: ^bool, opts: Toast_Options = 
 	// The message leaf is hand-built rather than `label` so its face weight and
 	// colour are known before the card's intrinsic width is measured.
 	face := Box_Style {
-		text_color    = opts.success ? the.colors.on_primary : the.colors.bg,
+		// Nautilus patch: a success toast is success-coloured text on a
+		// translucent card, not an opaque green fill with on-primary ink.
+		text_color    = opts.success ? the.colors.success : the.colors.bg,
 		font_size_dip = the.metrics.font_body,
 	}
 	msg_w: f32 = 0
@@ -342,7 +344,7 @@ toast :: proc(cx: ^Context, message: string, open: ^bool, opts: Toast_Options = 
 		gap          = gap,
 		align        = .Center,
 		style       = {
-			bg_color          = opts.success ? the.colors.success : the.colors.fg,
+			bg_color          = opts.success ? [4]f32{the.colors.bg[0], the.colors.bg[1], the.colors.bg[2], 0.78} : the.colors.fg,
 			shadow_sigma      = 10, // MyGo Shadow(0, 6, 20, 0, 0.25)
 			shadow_offset_dip = {0, 6},
 			shadow_color      = {0, 0, 0, 0.25},

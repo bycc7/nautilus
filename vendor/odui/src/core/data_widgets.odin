@@ -1713,7 +1713,7 @@ command_palette :: proc(
 	}, loc)
 	_ = boxed
 	res := text_input(cx, string(st.filter[:clamp(st.filter_len, 0, PALETTE_FILTER_CAP)]), "palette-query", opts.salt,
-		width - 4 * the.metrics.space_md, tr(cx, "Type a command…"), false, "", false, 0, false, loc)
+		width - 4 * the.metrics.space_md, tr(cx, "Type a command…"), false, "", false, 0, false, 0, loc)
 	// Focus the field when the palette opens (and whenever the popup root still
 	// owns focus): the popup grabs focus for itself, so nothing else would.
 	if res.id != 0 && (d.popup.first || cx.win.focus_id == d.popup.id) {

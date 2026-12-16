@@ -737,7 +737,7 @@ color_well :: proc(
 						},
 					}, loc)
 					cur_hex := string(st.hex_buf[:clamp(st.hex_len, 0, len(st.hex_buf))])
-					hex_res := text_input(cx, cur_hex, "color-well-hex-input", opts.salt + 90, picker_w - 36, "#000000", false, "", true, 28, false, loc)
+					hex_res := text_input(cx, cur_hex, "color-well-hex-input", opts.salt + 90, picker_w - 36, "#000000", false, "", true, 28, false, 0, loc)
 					hex_id = cx.last_box_id
 					if hex_res.changed {
 						n := min(len(hex_res.buffer), len(st.hex_buf))

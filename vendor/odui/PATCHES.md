@@ -61,3 +61,9 @@ P3 注意：本审计不覆盖 P1 场景 B 发现的 `gpu_update_texture` 全量
 - 需求：Nautilus 的复制提示要显示在窗口顶部并使用 success 色调。
 - 补丁：`Toast_Options` 增加 `top` 与 `success` 两个可选字段（默认行为不变）。`top` 使用 `Window_Absolute` + 计算后的居中 x（枚举无 Window_Top_Centered），顶部内缩 24 DIP；`success` 把卡片背景换成 `theme.colors.success`、文字换成 `on_primary`。
 - 验收：Nautilus 双击标签行后 toast 出现在窗口顶部居中、绿色 success 样式（截图确认）。
+- 文件：`core/status.odin`（`toast` 的 success 配色）
+- 问题：success toast 是整块不透明绿色填充加 on-primary 文字，遮挡窗格内容。
+- 补丁：success 时文字用 `the.colors.success`，卡片底色改为窗口背景色 78% 不透明度（半透明）。非 success 路径不变。
+- 文件：`core/widgets.odin`（`text_input` 新增 `trailing_dip` 参数）、`core/color_well.odin`、`core/data_widgets.odin`（两处按位置传 `loc` 的调用补 `0`）
+- 问题：输入框没有尾部内边距，无法在框内右端放图标而不遮住输入文字。
+- 补丁：`text_input` 增加 `trailing_dip: f32 = 0`（在 `loc` 之前），右内边距加上该值；两个按位置传 `loc` 的调用补传 `0`。Nautilus 标签搜索框用它在框内放清空图标。

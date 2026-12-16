@@ -59,6 +59,14 @@ Viewport_Window :: struct {
 	flip_v: bool,
 	rotate: int,
 
+	// Pane extent and window size the HUD overlay was last sized from
+	// (build reads the wrapper's previous-frame rect, so a change needs
+	// one more frame before the overlay matches the pane).
+	hud_w:     f32,
+	hud_h:     f32,
+	hud_win_w: f32,
+	hud_win_h: f32,
+
 	probe_valid: bool,
 	probe_xy:    [2]int,
 	probe_raw:   f64,
