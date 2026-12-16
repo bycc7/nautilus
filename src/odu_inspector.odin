@@ -129,14 +129,42 @@ odu_inspector_tags :: proc(cx: ^oui.Context, s: ^App_State) {
 		expanded = s.inspector.expanded[:],
 	}
 
-	// Search field. odui's text_input owns its own buffer; the app's query
-	// string is the model, so a change parks an Inspector_Query Msg the way
-	// the skald on_query callback did.
-	search := odui_core.text_input(cx, s.inspector.query, "insp-search", INSP_ID_SEARCH,
-		inspector_width_of(s^) - 8, "搜索 Tag / 关键字 / 值")
-	if search.changed {
-		queue_inspector_query(search.buffer)
-		odu_send(s, Msg{kind = .Inspector_Query})
+	// Search row: a taller field (28 DIP) with a trailing clear (×) button.
+	// odui's text_input owns its own buffer; the app's query string is the
+	// model, so a change parks an Inspector_Query Msg the way the skald
+	// on_query callback did. The clear slot is always reserved (empty when
+	// there is no query) so the field width never jumps on the first key.
+	width := inspector_width_of(s^)
+	clear_w: f32 = 24
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(28)}, gap = 0,
+	                pad = {4, 0, 4, 0}, align = .Center}) {
+		search := odui_core.text_input(cx, s.inspector.query, "insp-search", INSP_ID_SEARCH,
+			max(width - 8 - clear_w, 40), "搜索 Tag / 关键字 / 值", false, "", false, 28)
+		if search.changed {
+			queue_inspector_query(search.buffer)
+			odu_send(s, Msg{kind = .Inspector_Query})
+		}
+		clr_opts: odui_core.Box_Options
+		clr_opts.label = "insp-search-clear"
+		clr_opts.salt = INSP_ID_SEARCH + 1
+		clr_opts.flags = {.Clickable}
+		clr_opts.size_spec = {odui_core.size_fixed(clear_w), odui_core.size_fixed(28)}
+		clr_opts.align = .Center
+		clr_opts.justify = .Center
+		clr_opts.cursor = .Pointer
+		if clr := odui_core.push_box(cx, clr_opts); clr != nil {
+			if s.inspector.query != "" {
+				clr_resp := oui.response_of(cx, clr.id)
+				col := cx.theme.colors.fg_muted
+				if clr_resp.hovered do col = cx.theme.colors.fg
+				oui.icon(cx, .Close, 12, col)
+				if clr_resp.clicked {
+					queue_inspector_query("")
+					odu_send(s, Msg{kind = .Inspector_Query})
+				}
+			}
+			odui_core.pop_box(cx)
+		}
 	}
 
 	// Header and rows share one spec: flex weights plus floors. The rows sit
@@ -215,7 +243,9 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 	switch vr_tone(r.vr_kind) {
 	case .Numeric:  vr_color = cx.theme.colors.warning
 	case .Text:     vr_color = cx.theme.colors.fg
-	case .Binary:   vr_color = cx.theme.colors.border
+	// border (#2e323a) on bg (#0f1115) was effectively invisible for
+	// UN/OB/OW/OD; fg_muted is the theme's readable secondary.
+	case .Binary:   vr_color = cx.theme.colors.fg_muted
 	case .Sequence: vr_color = cx.theme.colors.primary
 	}
 
@@ -237,11 +267,13 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 	// elide against. max_lines = 1 is the single-line ellipsis mode.
 	value_text := display_value(r.value)
 	value_color := cx.theme.colors.fg
-	if value_text == "—" do value_color = cx.theme.colors.border
+	if value_text == "—" do value_color = cx.theme.colors.fg_muted
 
 	insp_text_cell(cx, spec.tag, mins.tag, tag_label, cx.theme.colors.primary)
 	insp_text_cell(cx, spec.vr, mins.vr, r.vr, vr_color)
-	insp_text_cell(cx, spec.keyword, 0, r.keyword, cx.theme.colors.fg_muted)
+	// Keyword used Caption + fg_muted (11 DIP secondary) which read thin at
+	// this size; fg at body size is the clear reading.
+	insp_text_cell(cx, spec.keyword, 0, r.keyword, cx.theme.colors.fg)
 	insp_text_cell(cx, spec.value, 0, value_text, value_color)
 
 	// Every press reaches update as a Msg; update turns two presses on the
@@ -410,7 +442,7 @@ insp_text_cell :: proc(cx: ^oui.Context, weight, floor: f32, label: string, colo
 		size_spec   = {odui_core.size_grow(weight, floor), oui.SIZE_FILL},
 		align       = .Center,
 	}); b != nil {
-		oui.text(cx, label, {role = .Caption, color = color, max_lines = 1})
+		oui.text(cx, label, {role = .Body, color = color, max_lines = 1})
 		odui_core.pop_box(cx)
 	}
 }

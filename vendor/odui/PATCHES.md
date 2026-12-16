@@ -57,3 +57,7 @@ P3 注意：本审计不覆盖 P1 场景 B 发现的 `gpu_update_texture` 全量
 - 文件：`core/outline.odin`（树单元 chevron 与标签间距）
 - 问题：24×24 DIP 的展开箭头盒 + 4 DIP 单元 gap 让箭头图形与文字间留出约 9 DIP 空白。
 - 补丁：chevron 盒 24×20 DIP（高度保留 24 的点击区），树单元 `gap` 4→0，无子级占位 16→20 保持层级对齐。
+- 文件：`core/status.odin`（`toast` / `Toast_Options`）
+- 需求：Nautilus 的复制提示要显示在窗口顶部并使用 success 色调。
+- 补丁：`Toast_Options` 增加 `top` 与 `success` 两个可选字段（默认行为不变）。`top` 使用 `Window_Absolute` + 计算后的居中 x（枚举无 Window_Top_Centered），顶部内缩 24 DIP；`success` 把卡片背景换成 `theme.colors.success`、文字换成 `on_primary`。
+- 验收：Nautilus 双击标签行后 toast 出现在窗口顶部居中、绿色 success 样式（截图确认）。

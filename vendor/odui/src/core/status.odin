@@ -262,6 +262,11 @@ Toast_Options :: struct {
 	action:    string, // empty = no button
 	width_dip: f32,    // 0 = intrinsic (MyGo: MaxWidth c.w - 48)
 	duration_s: f32,   // 0 = 4 s, or 8 s with an action (MyGo's toastTime)
+	// Nautilus patches: top anchors the card at the window's top edge
+	// (window-absolute centred, 24 DIP inset) instead of the bottom; success
+	// paints the success tone (green fill, on_primary text).
+	top:       bool,
+	success:   bool,
 }
 
 // MyGo's toast geometry and timing (ui/toast.go): padding Space(2.5)/Space(4),
@@ -290,7 +295,7 @@ toast :: proc(cx: ^Context, message: string, open: ^bool, opts: Toast_Options = 
 	// The message leaf is hand-built rather than `label` so its face weight and
 	// colour are known before the card's intrinsic width is measured.
 	face := Box_Style {
-		text_color    = the.colors.bg,
+		text_color    = opts.success ? the.colors.on_primary : the.colors.bg,
 		font_size_dip = the.metrics.font_body,
 	}
 	msg_w: f32 = 0
@@ -326,8 +331,10 @@ toast :: proc(cx: ^Context, message: string, open: ^bool, opts: Toast_Options = 
 	card := push_box(cx, {
 		label        = "toast",
 		flags        = {.Floating, .Draw_Bg, .Draw_Shadow},
-		float_anchor = .Window_Bottom_Centered,
-		float_offset = {0, 24},
+		// top uses a window-absolute anchor with the computed centred x:
+		// Float_Anchor has no Window_Top_Centered variant.
+		float_anchor = opts.top ? .Window_Absolute : .Window_Bottom_Centered,
+		float_offset = opts.top ? [2]f32{(win_w - width) * 0.5, 24} : [2]f32{0, 24},
 		z_layer      = u16(Z_Layer.Popup),
 		size_spec    = {size_fixed(width), size_children()},
 		layout_axis  = .Horizontal,
@@ -335,7 +342,7 @@ toast :: proc(cx: ^Context, message: string, open: ^bool, opts: Toast_Options = 
 		gap          = gap,
 		align        = .Center,
 		style       = {
-			bg_color          = the.colors.fg,
+			bg_color          = opts.success ? the.colors.success : the.colors.fg,
 			shadow_sigma      = 10, // MyGo Shadow(0, 6, 20, 0, 0.25)
 			shadow_offset_dip = {0, 6},
 			shadow_color      = {0, 0, 0, 0.25},

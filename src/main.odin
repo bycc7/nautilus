@@ -112,7 +112,8 @@ odui_root_view :: proc(cx: ^oui.Context, data: rawptr) {
 		// Global copy-confirmation toast, independent of the inspector
 		// panel so it shows even when the panel is hidden.
 		if s.inspector.toast != "" && s.inspector.toast_open {
-			oui.toast(cx, s.inspector.toast, &s.inspector.toast_open)
+			oui.toast(cx, s.inspector.toast, &s.inspector.toast_open,
+				oui.Toast_Options{top = true, success = true})
 		}
 	}
 
