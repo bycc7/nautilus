@@ -6,7 +6,7 @@ wants pixels. The project has no SVG parser and pulling one in for a single
 static icon is not worth it, so this script flattens the one path the file
 contains and bakes the result into `src/app_icon.odin`.
 
-The SVG uses only M/c/s/z (line, cubic, smooth cubic), so the parser here is
+The SVG uses only M/C/c/L/l/S/s/z (move, cubic, line, smooth cubic, close), so the parser here is
 exact rather than approximate. Run from the repo root:
 
     python tools/svg_to_icon.py naut-01.svg 256 > src/app_icon.odin
@@ -104,6 +104,14 @@ def flatten(d, steps=24):
                 x, y = p3
                 prev_ctrl = p2
             prev_cmd = c
+        elif c == "L":
+            # Straight line segments (L absolute, l relative). naut-02.svg
+            # uses `l` for the many short chords between arcs.
+            for k in range(0, len(nums), 2):
+                px, py = nums[k], nums[k + 1]
+                x, y = (x + px, y + py) if rel else (px, py)
+                cur.append((x, y))
+            prev_ctrl, prev_cmd = None, c
         elif c == "Z":
             if len(cur) > 1:
                 polys.append(cur)
