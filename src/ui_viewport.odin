@@ -883,10 +883,9 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 }
 
 // vp_scrub_build is the frame scrubber for the active pane's multi-frame
-// series. odu_pane calls it from a dedicated 12 DIP lane OUTSIDE the pane
-// box (to the right of the pane border), so the scrubber no longer overlays
-// the image; the lane is reserved for every pane whose series has several
-// frames so switching the active pane does not resize anything.
+// series. odu_root_view calls it from the single shared 12 DIP lane at the
+// far right of the pane area, outside every pane; that lane is always
+// reserved so switching the active pane never resizes anything.
 vp_scrub_build :: proc(cx: ^oui.Context, s: ^App_State, i: int) {
 	total := len(s.flips[i].frames)
 	if total <= 1 || s.vframes[i] == nil do return
