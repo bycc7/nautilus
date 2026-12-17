@@ -837,17 +837,6 @@ main :: proc() {
 	cap_path = capture_arg
 	defer state_destroy(&g_start)
 
-	// A machine with no usable GPU driver would otherwise open a window
-	// that renders nothing and exits without a word. Ask first, say why.
-	if res := gpu_probe(); res != .Ok {
-		when ODIN_OS == .Windows {
-			windows_show_fatal("Nautilus 无法启动", gpu_failure_message(res))
-		} else {
-			fmt.eprintfln("%s", gpu_failure_message(res))
-		}
-		os.exit(1)
-	}
-
 	// P3: the odui loop owns the window now. g_start is the app state
 	// (caller-owned, as odui expects); odui_root_view pumps `update` once per
 	// frame through odu_main_step, so the whole Msg/update pipeline runs
