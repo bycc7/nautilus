@@ -309,19 +309,33 @@ odu_status_bar :: proc(cx: ^oui.Context, s: ^App_State) {
 		}
 		text = fmt.tprintf("%s  ·  工具: %s (Esc 退出)", text, name)
 	}
-	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(22)}, gap = 8,
-	                pad = {8, 3, 8, 3}, bg = cx.theme.colors.surface}) {
-		// Grow cell first: max_lines = 1 only elides against a real
-		// assigned width (same pattern as insp_text_cell); a bare label
-		// sizes to its intrinsic text and overflows the row.
+	mono := oui.ensure_mono_font(cx)
+	if oui.col(cx, {size = {oui.fill(1), odui_core.size_fixed(25)}, gap = 0,
+	                bg = cx.theme.colors.surface}) {
+		// Top structural hairline separating workspace from status telemetry.
 		if b := odui_core.push_box(cx, {
-			label       = "status-text-cell",
-			layout_axis = .Horizontal,
-			size_spec   = {odui_core.size_grow(1, 0), oui.SIZE_FILL},
-			align       = .Center,
+			label     = "status-top-rule",
+			salt      = 0x5E1,
+			flags     = {.Draw_Bg},
+			size_spec = {oui.SIZE_FILL, odui_core.size_fixed(1)},
+			style     = {bg_color = cx.theme.colors.border},
 		}); b != nil {
-			oui.text(cx, text, {role = .Caption, max_lines = 1})
 			odui_core.pop_box(cx)
+		}
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(24)}, gap = 8,
+		                pad = {12, 3, 12, 3}, bg = cx.theme.colors.surface}) {
+			// Grow cell first: max_lines = 1 only elides against a real
+			// assigned width (same pattern as insp_text_cell); a bare label
+			// sizes to its intrinsic text and overflows the row.
+			if b := odui_core.push_box(cx, {
+				label       = "status-text-cell",
+				layout_axis = .Horizontal,
+				size_spec   = {odui_core.size_grow(1, 0), oui.SIZE_FILL},
+				align       = .Center,
+			}); b != nil {
+				oui.text(cx, text, {role = .Caption, font_family = mono, max_lines = 1})
+				odui_core.pop_box(cx)
+			}
 		}
 	}
 }
@@ -598,11 +612,31 @@ odu_pane :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_Gestu
 		}
 		return
 	}
+	serif := kami_serif_font(cx)
+	mono := oui.ensure_mono_font(cx)
 	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, align = .Center, justify = .Center,
-	                bg = {0, 0, 0, 1}}) {
-		oui.label(cx, "Ctrl+O 打开文件", .Muted)
-		oui.label(cx, "Ctrl+D 打开目录", .Muted)
-		oui.label(cx, "将文件或文件夹拖到此处", .Muted)
+	                gap = 8, bg = {0, 0, 0, 1}}) {
+		oui.text(cx, "Nautilus", {
+			size           = 24,
+			weight         = 500,
+			font_family    = serif,
+			letter_spacing = 0.6,
+			color          = cx.theme.colors.fg,
+		})
+		oui.text(cx, "本地医学影像阅片器", {
+			role  = .Caption,
+			color = cx.theme.colors.fg_muted,
+		})
+		odui_core.leaf(cx, {size_spec = {odui_core.size_fixed(1), odui_core.size_fixed(8)}})
+		oui.text(cx, "Ctrl+O 打开文件  ·  Ctrl+D 打开目录", {
+			role        = .Caption,
+			font_family = mono,
+			color       = cx.theme.colors.fg_muted,
+		})
+		oui.text(cx, "或将 DICOM 文件与文件夹拖入窗口", {
+			role  = .Caption,
+			color = cx.theme.colors.fg_muted,
+		})
 	}
 }
 
@@ -842,8 +876,7 @@ main :: proc() {
 	// frame through odu_main_step, so the whole Msg/update pipeline runs
 	// unchanged.
 
-	// P5 theme: the #0f1115 base with quieter fg/muted and desaturated
-	// borders (linear RGBA).
+	// Kami warm-charcoal theme (see kami_theme.odin).
 	odu_theme := theme_odui_dark()
 	app.run({
 		title      = "Nautilus",
@@ -891,21 +924,6 @@ odu_set_window_icon :: proc(win: ^oui.Window) {
 	if uintptr(small) != 0 {
 		win32.SendMessageW(hwnd, win32.WM_SETICON, win32.WPARAM(0), win32.LPARAM(uintptr(small)))
 	}
-}
-
-// theme_odui_dark is Nautilus's variant of odui_core.theme_odui_dark: the
-// #0f1115 background family kept, foregrounds one step dimmer and
-// borders desaturated, so the chrome reads quieter than the image.
-theme_odui_dark :: proc "contextless" () -> odui_core.Theme {
-	t := odui_core.theme_odui_dark()
-	icon_hex := (u32(APP_ICON_RGB[0]) << 16) | (u32(APP_ICON_RGB[1]) << 8) | u32(APP_ICON_RGB[2])
-	primary := odui_core.rgb(icon_hex)
-	t.colors.primary   = primary
-	t.colors.selection = [4]f32{primary[0], primary[1], primary[2], 0.35}
-	t.colors.fg        = odui_core.rgb(0xd2d8e0)
-	t.colors.fg_muted  = odui_core.rgb(0x77818f)
-	t.colors.border    = odui_core.rgb(0x272b33)
-	return t
 }
 
 // g_start is the initial state; `App.init` is a bare proc so the state

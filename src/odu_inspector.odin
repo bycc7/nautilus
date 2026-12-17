@@ -21,6 +21,11 @@ import oui "odui:ui"
 // toolbar (0x7B00) and the remote dialog (0x7C00).
 INSP_ID_BASE :: 0x7A00
 INSP_ID_SEARCH :: 0x7A99
+// Fixed disclosure gutter inside the TAG column (12 DIP glyph + 2 DIP gap) so
+// chevrons hug their tag text and all four columns stay aligned across rows.
+TAG_DISCLOSURE_W :: f32(12)
+TAG_DISCLOSURE_GAP :: f32(2)
+TAG_DISCLOSURE_TOTAL :: TAG_DISCLOSURE_W + TAG_DISCLOSURE_GAP
 
 // Inspector_Snapshot is the frame-arena copy the deferred row builder reads.
 // It is the same struct the skald view used, so the tests that build one
@@ -46,7 +51,7 @@ odu_inspector_view :: proc(cx: ^oui.Context, s: ^App_State) {
 	if !s.inspector.open do return
 
 	width := inspector_width_of(s^)
-	panel_bg := odui_core.rgb(0x0E121A) // own surface tint: chrome, not viewport
+	panel_bg := cx.theme.colors.surface // Kami warm charcoal panel surface
 	if oui.col(cx, {size = {odui_core.size_fixed(width), oui.fill(1)},
 	                bg = panel_bg}) {
 		odu_inspector_tabs(cx, s)
@@ -77,24 +82,22 @@ odu_inspector_tabs :: proc(cx: ^oui.Context, s: ^App_State) {
 			opts.flags = {.Clickable}
 			if is_active {
 				opts.flags += {.Draw_Bg}
-				opts.style.bg_color = cx.theme.colors.surface
+				opts.style.bg_color = cx.theme.colors.bg
 			}
 			tab := odui_core.push_box(cx, opts)
 			if tab == nil do continue
 			col := cx.theme.colors.fg_muted
 			if is_active do col = cx.theme.colors.fg
-			if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(28)},
+			if oui.row(cx, {size = {oui.fill(1), oui.fill(1)},
 			                align = .Center, justify = .Center}) {
-				oui.text(cx, label, {role = .Caption, color = col, max_lines = 1})
+				oui.text(cx, label, {role = .Caption, weight = is_active ? 500 : 400, color = col, max_lines = 1})
 			}
-			// 2 DIP active underline, as in g1-a.
+			// 2 DIP active underline in Kami ink text blue; 1 DIP structural hairline when inactive.
 			uline_opts: odui_core.Box_Options
 			uline_opts.label = "insp-tab-underline"
-			uline_opts.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(2)}
-			if is_active {
-				uline_opts.flags = {.Draw_Bg}
-				uline_opts.style.bg_color = cx.theme.colors.primary
-			}
+			uline_opts.size_spec = {oui.SIZE_FILL, odui_core.size_fixed(is_active ? 2 : 1)}
+			uline_opts.flags = {.Draw_Bg}
+			uline_opts.style.bg_color = is_active ? kami_ink_text() : cx.theme.colors.border
 			odui_core.push_box(cx, uline_opts)
 			odui_core.pop_box(cx)
 			resp := oui.response_of(cx, tab.id)
@@ -180,7 +183,7 @@ odu_inspector_tags :: proc(cx: ^oui.Context, s: ^App_State) {
 	spec, mins := tag_column_spec()
 	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(22)}, gap = TAG_CELL_GAP,
 	                pad = {4, 0, 4, 0}, align = .Center}) {
-		insp_col(cx, spec.tag, mins.tag, "TAG")
+		insp_col(cx, spec.tag, mins.tag + TAG_DISCLOSURE_TOTAL, "TAG", TAG_DISCLOSURE_TOTAL)
 		insp_col(cx, spec.vr, mins.vr, "VR")
 		insp_col(cx, spec.keyword, 0, "KEYWORD")
 		insp_col(cx, spec.value, 0, "VALUE")
@@ -232,39 +235,34 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 
 	resp := oui.response_of(cx, row_box.id)
 	hl := tag_row_highlight(i, resp.hovered, snap.selected, idx)
+	// Kami table discipline: start without striping; rely on clean spacing and
+	// crisp hover/selection fills instead of alternating zebra bands.
 	switch hl {
 	case .Selected:
-		row_box.style.bg_color = odui_core.color_with_alpha(cx.theme.colors.selection, 0.8)
-		row_box.style.bg_color[3] *= 0.8
+		row_box.style.bg_color = cx.theme.colors.primary
 	case .Hover:
-		row_box.style.bg_color = cx.theme.colors.elevated
+		row_box.style.bg_color = cx.theme.colors.surface_hover
 	case .Zebra:
-		row_box.style.bg_color = cx.theme.colors.surface
-		row_box.style.bg_color[3] *= 0.35
 	case .None:
 	}
 
-	// The VR column carries meaning through colour: numeric, text, binary,
-	// sequence. Reading the letters is then optional.
+	// Kami single-accent discipline: no multi-hue VR rainbow. Sequences take
+	// the single ink-blue accent; Text/Numeric read in primary warm ivory;
+	// Binary recedes to warm stone.
+	ink := kami_ink_text()
 	vr_color := cx.theme.colors.fg_muted
 	switch vr_tone(r.vr_kind) {
-	case .Numeric:  vr_color = cx.theme.colors.warning
+	case .Numeric:  vr_color = cx.theme.colors.fg
 	case .Text:     vr_color = cx.theme.colors.fg
-	// border (#2e323a) on bg (#0f1115) was effectively invisible for
-	// UN/OB/OW/OD; fg_muted is the theme's readable secondary.
 	case .Binary:   vr_color = cx.theme.colors.fg_muted
-	case .Sequence: vr_color = cx.theme.colors.primary
+	case .Sequence: vr_color = ink
 	}
 
-	// A selected row is a filled primary-coloured bar. Every per-column
-	// tone (primary tag, amber numeric VR, muted binary VR) sits inside
-	// that fill and loses contrast, so the whole row reads as one colour:
-	// the theme's on-primary ink.
 	on_sel := hl == .Selected
-	tag_color := cx.theme.colors.primary
+	tag_color := ink
 	keyword_color := cx.theme.colors.fg
 	value_color := cx.theme.colors.fg
-	mark_color := cx.theme.colors.primary
+	mark_color := ink
 	guide_color := cx.theme.colors.border
 	if on_sel {
 		vr_color       = cx.theme.colors.on_primary
@@ -275,35 +273,6 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 		guide_color    = cx.theme.colors.on_primary
 	}
 
-	// A sequence row gets a clickable chevron; children get a guide so the tree
-	// shape is legible without relying on indentation alone.
-	indent := f32(14) * f32(r.depth)
-	if indent > 0 do insp_spacer(cx, indent)
-	chevron_clicked := false
-	if row_shows_disclosure(r) {
-		mark := (idx < len(snap.expanded) && snap.expanded[idx]) ? "▾" : "▸"
-		chev_opts := odui_core.Box_Options{
-			label       = "insp-chev",
-			salt        = INSP_ID_BASE + 0x100000 + uintptr(i),
-			flags       = {.Clickable},
-			size_spec   = {odui_core.size_fixed(16), odui_core.size_fixed(24)},
-			align       = .Center,
-			justify     = .Center,
-			cursor      = .Pointer,
-		}
-		if chev := odui_core.push_box(cx, chev_opts); chev != nil {
-			chev_resp := oui.response_of(cx, chev.id)
-			oui.text(cx, mark, {role = .Caption, color = mark_color})
-			if chev_resp.clicked {
-				chevron_clicked = true
-				odu_send(g_start_ptr, Msg{kind = .Tag_Toggle_Row, row = idx})
-			}
-			odui_core.pop_box(cx)
-		}
-	} else if r.depth > 0 {
-		oui.text(cx, "└", {role = .Caption, color = guide_color})
-	}
-
 	spec, mins := tag_column_spec()
 	tag_label := fmt.tprintf("%04X,%04X", u16(r.tag >> 16), u16(r.tag & 0xFFFF))
 
@@ -312,12 +281,72 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 	value_text := display_value(r.value)
 	if value_text == "—" && !on_sel do value_color = cx.theme.colors.fg_muted
 
-	insp_text_cell(cx, spec.tag, mins.tag, tag_label, tag_color)
-	insp_text_cell(cx, spec.vr, mins.vr, r.vr, vr_color)
+	mono := oui.ensure_mono_font(cx)
+	chevron_clicked := false
+
+	// TAG column carries its own disclosure slot (12 DIP + 2 DIP gap) so the
+	// chevron sits right next to the tag text and VR/KEYWORD/VALUE stay aligned
+	// with non-sequence rows.
+	if tag_cell := odui_core.push_box(cx, {
+		label       = "insp-tag-cell",
+		layout_axis = .Horizontal,
+		size_spec   = {odui_core.size_grow(spec.tag, mins.tag + TAG_DISCLOSURE_TOTAL), oui.SIZE_FILL},
+		gap         = TAG_DISCLOSURE_GAP,
+		align       = .Center,
+	}); tag_cell != nil {
+		if r.depth > 0 {
+			insp_spacer(cx, f32(12) * f32(r.depth))
+		}
+		if row_shows_disclosure(r) {
+			mark := (idx < len(snap.expanded) && snap.expanded[idx]) ? "▾" : "▸"
+			chev_opts := odui_core.Box_Options{
+				label       = "insp-chev",
+				salt        = INSP_ID_BASE + 0x100000 + uintptr(i),
+				flags       = {.Clickable},
+				size_spec   = {odui_core.size_fixed(TAG_DISCLOSURE_W), odui_core.size_fixed(24)},
+				align       = .Center,
+				justify     = .Center,
+				cursor      = .Pointer,
+			}
+			if chev := odui_core.push_box(cx, chev_opts); chev != nil {
+				chev_resp := oui.response_of(cx, chev.id)
+				oui.text(cx, mark, {role = .Caption, color = mark_color})
+				if chev_resp.clicked {
+					chevron_clicked = true
+					odu_send(g_start_ptr, Msg{kind = .Tag_Toggle_Row, row = idx})
+				}
+				odui_core.pop_box(cx)
+			}
+		} else if r.depth > 0 {
+			if gbox := odui_core.push_box(cx, {
+				label     = "insp-guide",
+				size_spec = {odui_core.size_fixed(TAG_DISCLOSURE_W), odui_core.size_fixed(24)},
+				align     = .Center,
+				justify   = .Center,
+			}); gbox != nil {
+				oui.text(cx, "└", {role = .Caption, color = guide_color})
+				odui_core.pop_box(cx)
+			}
+		} else {
+			insp_spacer(cx, TAG_DISCLOSURE_W)
+		}
+		if tbox := odui_core.push_box(cx, {
+			label       = "insp-tag-text",
+			layout_axis = .Horizontal,
+			size_spec   = {odui_core.size_grow(1, 0), oui.SIZE_FILL},
+			align       = .Center,
+		}); tbox != nil {
+			oui.text(cx, tag_label, {size = 12.5, color = tag_color, font_family = mono, max_lines = 1})
+			odui_core.pop_box(cx)
+		}
+		odui_core.pop_box(cx)
+	}
+
+	insp_text_cell(cx, spec.vr, mins.vr, r.vr, vr_color, mono, 12.5)
 	// Keyword used Caption + fg_muted (11 DIP secondary) which read thin at
 	// this size; fg at body size is the clear reading.
-	insp_text_cell(cx, spec.keyword, 0, r.keyword, keyword_color)
-	insp_text_cell(cx, spec.value, 0, value_text, value_color)
+	insp_text_cell(cx, spec.keyword, 0, r.keyword, keyword_color, "")
+	insp_text_cell(cx, spec.value, 0, value_text, value_color, "")
 
 	// Every press reaches update as a Msg; update turns two presses on the
 	// same row within 500 ms into a copy.
@@ -337,18 +366,20 @@ odu_inspector_diagnostics :: proc(cx: ^oui.Context, s: ^App_State) {
 	}
 	dg := s.inspector.diag
 
-	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 6,
-	                pad = {6, 6, 6, 6}}) {
+	mono := oui.ensure_mono_font(cx)
+	ink := kami_ink_text()
 
-	// 1. Timing waterfall: one bar per stage, width proportional to its share
-	// of the frame total.
+	if oui.col(cx, {size = {oui.fill(1), oui.fill(1)}, gap = 8,
+	                pad = {10, 10, 10, 10}}) {
+
+	// 1. Timing waterfall: Kami Section 9 single-accent progress bar (vary
+	// brightness/weight instead of multi-hue green/yellow bars).
 	total := dg.open_ms + dg.decode_ms + dg.lut_ms
 	odu_inspector_card_title(cx, "单帧管线耗时", fmt.tprintf("%.1f ms", total))
 	stages := waterfall_stages(dg)
 	for stage in stages {
-		bar := cx.theme.colors.success
-		if stage.frac > 0.5 do bar = cx.theme.colors.warning
-		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(16)}, gap = 6,
+		bar := stage.frac > 0.5 ? ink : cx.theme.colors.primary
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(18)}, gap = 6,
 		                align = .Center}) {
 			if oui.col(cx, {size = {odui_core.size_fixed(84), oui.SIZE_FILL}}) {
 				oui.text(cx, stage.label, {role = .Caption})
@@ -357,16 +388,17 @@ odu_inspector_diagnostics :: proc(cx: ^oui.Context, s: ^App_State) {
 			if bar_box != nil {
 				bar_box.flags += {.Draw_Bg}
 				bar_box.style.bg_color = bar
-				bar_box.style.corner_radii = {3, 3, 3, 3}
+				bar_box.style.corner_radii = {2, 2, 2, 2}
 			}
 			if oui.col(cx, {size = {odui_core.size_fixed(68), oui.SIZE_FILL},
 			                align = .End}) {
-				oui.text(cx, fmt.tprintf("%.2f ms", stage.ms), {role = .Caption})
+				oui.text(cx, fmt.tprintf("%.2f ms", stage.ms), {role = .Caption, font_family = mono, color = cx.theme.colors.fg})
 			}
 		}
 	}
 
 	// 2. Pixel_Info / encoding grid.
+	odui_core.leaf(cx, {size_spec = {odui_core.size_fixed(1), odui_core.size_fixed(6)}})
 	info := dg.info
 	odu_inspector_card_title(cx, "Pixel_Info & 编码", dg.transfer_syntax)
 	odu_inspector_kv_row(cx,
@@ -381,9 +413,10 @@ odu_inspector_diagnostics :: proc(cx: ^oui.Context, s: ^App_State) {
 		"文件大小", fmt.tprintf("%s B", group_digits(u32(dg.filesize))))
 
 	// 3. Fragment table, capped at 8 rows plus an elision marker.
+	odui_core.leaf(cx, {size_spec = {odui_core.size_fixed(1), odui_core.size_fixed(6)}})
 	odu_inspector_card_title(cx, "封装码流分片", fmt.tprintf("%d 个", dg.fragments))
 	frag_rows := fragment_rows(dg.frag_list, 8)
-	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(16)}, gap = 6,
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(18)}, gap = 6,
 	                align = .Center}) {
 		if oui.col(cx, {size = {odui_core.size_fixed(26), oui.SIZE_FILL}}) {
 			oui.text(cx, "#", {role = .Caption})
@@ -400,17 +433,17 @@ odu_inspector_diagnostics :: proc(cx: ^oui.Context, s: ^App_State) {
 	}
 	for fr in frag_rows {
 		role_color := cx.theme.colors.fg_muted
-		if strings.contains(fr.role, "省略") do role_color = cx.theme.colors.warning
-		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(16)}, gap = 6,
+		if strings.contains(fr.role, "省略") do role_color = ink
+		if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(18)}, gap = 6,
 		                align = .Center}) {
 			if oui.col(cx, {size = {odui_core.size_fixed(26), oui.SIZE_FILL}}) {
-				oui.text(cx, fr.index, {role = .Caption})
+				oui.text(cx, fr.index, {role = .Caption, font_family = mono})
 			}
 			if oui.col(cx, {size = {odui_core.size_fixed(68), oui.SIZE_FILL}}) {
-				oui.text(cx, fr.offset, {role = .Caption, color = cx.theme.colors.primary})
+				oui.text(cx, fr.offset, {role = .Caption, font_family = mono, color = ink})
 			}
 			if oui.col(cx, {size = {odui_core.size_fixed(76), oui.SIZE_FILL}}) {
-				oui.text(cx, fr.length, {role = .Caption})
+				oui.text(cx, fr.length, {role = .Caption, font_family = mono, color = cx.theme.colors.fg})
 			}
 			if oui.flex(cx, 1) != nil {
 				oui.text(cx, fr.role, {role = .Caption, color = role_color, max_lines = 1})
@@ -423,25 +456,27 @@ odu_inspector_diagnostics :: proc(cx: ^oui.Context, s: ^App_State) {
 // odu_inspector_card_title is the left label / right accent value line that
 // opens each diagnostics card.
 odu_inspector_card_title :: proc(cx: ^oui.Context, left, right: string) {
-	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(18)}, gap = 6,
+	mono := oui.ensure_mono_font(cx)
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(20)}, gap = 6,
 	                align = .Center}) {
-		oui.text(cx, left, {role = .Caption})
+		oui.text(cx, left, {role = .Caption, weight = 500, color = cx.theme.colors.fg})
 		oui.flex(cx, 1)
-		oui.text(cx, right, {role = .Caption, color = cx.theme.colors.primary})
+		oui.text(cx, right, {role = .Caption, font_family = mono, color = kami_ink_text()})
 	}
 }
 
 // odu_inspector_kv_row is one two-pair row of the Pixel_Info grid.
 odu_inspector_kv_row :: proc(cx: ^oui.Context, k1, v1, k2, v2: string) {
-	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(30)}, gap = 10,
+	mono := oui.ensure_mono_font(cx)
+	if oui.row(cx, {size = {oui.fill(1), odui_core.size_fixed(32)}, gap = 10,
 	                align = .Start}) {
-	if oui.col(cx, {size = {oui.fill(1), oui.SIZE_FILL}, gap = 1}) {
-		oui.text(cx, k1, {role = .Caption})
-		oui.text(cx, v1, {role = .Caption, max_lines = 1})
-	}
-		if oui.col(cx, {size = {oui.fill(1), oui.SIZE_FILL}, gap = 1}) {
-			oui.text(cx, k2, {role = .Caption})
-			oui.text(cx, v2, {role = .Caption, max_lines = 1})
+		if oui.col(cx, {size = {oui.fill(1), oui.SIZE_FILL}, gap = 2}) {
+			oui.text(cx, k1, {role = .Caption, color = cx.theme.colors.fg_muted})
+			oui.text(cx, v1, {role = .Caption, font_family = mono, color = cx.theme.colors.fg, max_lines = 1})
+		}
+		if oui.col(cx, {size = {oui.fill(1), oui.SIZE_FILL}, gap = 2}) {
+			oui.text(cx, k2, {role = .Caption, color = cx.theme.colors.fg_muted})
+			oui.text(cx, v2, {role = .Caption, font_family = mono, color = cx.theme.colors.fg, max_lines = 1})
 		}
 	}
 }
@@ -463,12 +498,13 @@ insp_spacer :: proc(cx: ^oui.Context, w: f32) {
 }
 
 @(private)
-insp_col :: proc(cx: ^oui.Context, weight, floor: f32, label: string) {
+insp_col :: proc(cx: ^oui.Context, weight, floor: f32, label: string, pad_left: f32 = 0) {
 	if b := odui_core.push_box(cx, {
-		label     = "insp-head",
+		label       = "insp-head",
 		layout_axis = .Horizontal,
-		size_spec = {odui_core.size_grow(weight, floor), oui.SIZE_FILL},
-		align     = .Center,
+		size_spec   = {odui_core.size_grow(weight, floor), oui.SIZE_FILL},
+		padding     = {pad_left, 0, 0, 0},
+		align       = .Center,
 	}); b != nil {
 		oui.text(cx, label, {role = .Caption, max_lines = 1})
 		odui_core.pop_box(cx)
@@ -478,14 +514,14 @@ insp_col :: proc(cx: ^oui.Context, weight, floor: f32, label: string) {
 // insp_text_cell is one stretched table cell: the Grow spec gives the text a
 // real assigned width, which is what lets max_lines = 1 elide.
 @(private)
-insp_text_cell :: proc(cx: ^oui.Context, weight, floor: f32, label: string, color: [4]f32) {
+insp_text_cell :: proc(cx: ^oui.Context, weight, floor: f32, label: string, color: [4]f32, family := "", size: f32 = 0) {
 	if b := odui_core.push_box(cx, {
 		label       = "insp-cell",
 		layout_axis = .Horizontal,
 		size_spec   = {odui_core.size_grow(weight, floor), oui.SIZE_FILL},
 		align       = .Center,
 	}); b != nil {
-		oui.text(cx, label, {role = .Body, color = color, max_lines = 1})
+		oui.text(cx, label, {role = .Body, size = size, color = color, font_family = family, max_lines = 1})
 		odui_core.pop_box(cx)
 	}
 }

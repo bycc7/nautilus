@@ -500,10 +500,10 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	st := pane_state(frame, s.status, s.has_tree)
 
 	is_active := i == s.active_vp
-	// Pane background: black image well, primary hairline on the active pane.
+	// Pane background: black image well, warm hairline when idle, Kami ink-blue when active.
 	bg := [4]f32{0, 0, 0, 1}
-	bd := [4]f32{0.27, 0.29, 0.34, 1} // the inactive pane's frame grey
-	if is_active do bd = cx.theme.colors.primary
+	bd := kami_pane_border_idle()
+	if is_active do bd = kami_ink_text()
 
 	gray_ok := frame != nil && gray16_eligible(frame)
 	flags := oui.Box_Flags{.Clickable, .Clip, .Draw_Bg, .Draw_Border}
@@ -807,8 +807,8 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 			// overlays land on this pane instead of a pane-offset too far.
 			return {p.x - b.x, p.y - b.y}
 		}
-		primary := [4]f32{0.30, 0.55, 0.95, 1}
-		warning := [4]f32{0.93, 0.79, 0.24, 1}
+		primary := kami_ink_text()
+		warning := kami_angle_color()
 
 		// In-progress length.
 		if vp.measure.shown {
@@ -868,7 +868,7 @@ vp_ext_build :: proc(cx: ^oui.Context, win: ^oui.Window, s: ^App_State, g: ^Vp_G
 	// the layout and made the border jitter and drift while a splitter or the
 	// window edge was being dragged. Active 3 DIP primary, inactive 1 DIP grey.
 	if frame != nil && vp.gpu_ok {
-		bw: f32 = is_active ? 3 : 1
+		bw: f32 = is_active ? 2 : 1
 		hl: odui_core.Box_Options
 		hl.label = "vp-border"
 		hl.salt = uintptr(800 + i)
@@ -1045,6 +1045,7 @@ vp_hud_cell :: proc(cx: ^oui.Context, label: string, grow: bool, max_w: f32, col
 	if max_w > 0 {
 		spec.max_dip = max_w
 	}
+	mono := oui.ensure_mono_font(cx)
 	odui_core.leaf(cx, {
 		label         = "vp-hud-cell",
 		salt          = salt,
@@ -1052,7 +1053,7 @@ vp_hud_cell :: proc(cx: ^oui.Context, label: string, grow: bool, max_w: f32, col
 		size_spec     = {spec, odui_core.size_fixed(18)},
 		text_valign   = .Center,
 		text_overflow = .Ellipsis,
-		style         = {text_color = color, font_size_dip = size},
+		style         = {text_color = color, font_size_dip = size, font_family = mono},
 		text          = label,
 	})
 }
@@ -1061,13 +1062,14 @@ vp_hud_cell :: proc(cx: ^oui.Context, label: string, grow: bool, max_w: f32, col
 // the same floating-leaf pattern vp_hud_build uses.
 @(private)
 odu_measure_label :: proc(cx: ^oui.Context, text: string, at: [2]f32, color: [4]f32) {
+	mono := oui.ensure_mono_font(cx)
 	odui_core.leaf(cx, {
 		label = "vp-measure-label",
 		flags = {.Floating, .Draw_Text},
 		size_spec = {odui_core.size_text(), odui_core.size_text()},
 		float_anchor = .Parent_Top_Left,
 		float_offset = at,
-		style = {text_color = color, font_size_dip = f32(12)},
+		style = {text_color = color, font_size_dip = f32(12), font_family = mono},
 		text = text,
 	})
 }
