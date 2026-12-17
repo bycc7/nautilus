@@ -728,7 +728,8 @@ text_input :: proc(
 		if ev.button != .Left {
 			continue
 		}
-		inside := box_pointer_contains(cx, b, ev.pos)
+		hit_id, hit_ok := hit_test(cx.win, ev.pos)
+		inside := box_pointer_contains(cx, b, ev.pos) && (!hit_ok || hit_id == b.id)
 		if ev.down && inside {
 			cx.win.focus_id = b.id
 			idx := text_index_at_point(cx, b, buffer, ev.pos)
@@ -857,7 +858,12 @@ text_input :: proc(
 			sel_start, sel_end = state.edit_cursor, state.edit_cursor
 			cx.win.needs_redraw = true
 		}
-		cx.input.consumed = true
+		// Only mark input consumed when keys/text were actually delivered, so
+		// mouse clicks on overlapping or subsequent controls (e.g. an inline
+		// clear button) are not swallowed while the field holds focus.
+		if cx.input.key_count > 0 || cx.input.text_len > 0 {
+			cx.input.consumed = true
+		}
 	}
 
 	// Display: the committed buffer plus the transient IME pre-edit. When a

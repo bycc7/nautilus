@@ -208,6 +208,12 @@ visible_filtered :: proc(rows: []Tag_Row, filtered: []int, expanded: []bool) -> 
 	for idx in filtered {
 		if idx >= len(rows) do continue
 		if emitted[idx] do continue
+		// When a child's parent sequence is also in the filtered list and
+		// collapsed, keep the child hidden instead of emitting it at top level.
+		p := rows[idx].parent
+		if p >= 0 && keep[p] && (p >= len(expanded) || !expanded[p]) {
+			continue
+		}
 		append(&out, Tag_Vis_Row{row = idx, depth = rows[idx].depth})
 		emitted[idx] = true
 		if !rows[idx].is_sequence do continue

@@ -909,9 +909,13 @@ odu_set_window_icon :: proc(win: ^oui.Window) {
 // borders desaturated, so the chrome reads quieter than the image.
 theme_odui_dark :: proc "contextless" () -> odui_core.Theme {
 	t := odui_core.theme_odui_dark()
-	t.colors.fg       = odui_core.rgb(0xd2d8e0)
-	t.colors.fg_muted = odui_core.rgb(0x77818f)
-	t.colors.border   = odui_core.rgb(0x272b33)
+	icon_hex := (u32(APP_ICON_RGB[0]) << 16) | (u32(APP_ICON_RGB[1]) << 8) | u32(APP_ICON_RGB[2])
+	primary := odui_core.rgb(icon_hex)
+	t.colors.primary   = primary
+	t.colors.selection = [4]f32{primary[0], primary[1], primary[2], 0.35}
+	t.colors.fg        = odui_core.rgb(0xd2d8e0)
+	t.colors.fg_muted  = odui_core.rgb(0x77818f)
+	t.colors.border    = odui_core.rgb(0x272b33)
 	return t
 }
 

@@ -1456,7 +1456,7 @@ emit_caret_rect :: proc(cx: ^Context, b: ^Box, run: ^odui_shape.Shaped_Run, x, l
 	if p, ok := push_prim(cx); ok {
 		p.kind = .Solid_Or_Gradient
 		p.rect = {x, y0, x + w, y1}
-		p.clip_rect = box_screen_clip(b)
+		p.clip_rect = text_content_clip(b)
 		p.color_tl = premul_f16(b.style.text_color)
 		p.color_tr = p.color_tl
 		p.color_br = p.color_tl
@@ -1532,7 +1532,7 @@ emit_range_rect :: proc(
 	if p, ok := push_prim(cx); ok {
 		p.kind = .Solid_Or_Gradient
 		p.rect = {x0, y0, x1, y1}
-		p.clip_rect = box_screen_clip(b)
+		p.clip_rect = text_content_clip(b)
 		p.color_tl = premul_f16(color)
 		p.color_tr = p.color_tl
 		p.color_br = p.color_tl
@@ -1568,7 +1568,7 @@ emit_range_wave :: proc(
 		if p, ok := push_prim(cx); ok {
 			p.kind = .Line
 			p.rect = {smin_x, smin_y, smax_x, smax_y}
-			p.clip_rect = box_screen_clip(b)
+			p.clip_rect = text_content_clip(b)
 			p.uv_rect = {ax - smin_x, ay - smin_y, bx - smin_x, by - smin_y}
 			p.param0 = half
 			p.color_tl = col
@@ -1579,6 +1579,24 @@ emit_range_wave :: proc(
 			add_to_batch(cx.win, p, nil)
 		}
 	}
+}
+
+// text_content_clip returns box_screen_clip(b), inset by b's horizontal/vertical
+// padding for single-line text_edit boxes so typed text, selection, and caret
+// never paint over trailing icons inside the field's right padding.
+@(private)
+text_content_clip :: proc(b: ^Box) -> [4]f32 {
+	clip := box_screen_clip(b)
+	if b != nil && b.text_edit && .Clip in b.flags && !b.world_transformed {
+		inner := [4]f32{
+			b.rect[0] + content_lo(b, 0),
+			b.rect[1] + content_lo(b, 1),
+			b.rect[2] - content_hi(b, 0),
+			b.rect[3] - content_hi(b, 1),
+		}
+		clip = intersect_rect(clip, inner)
+	}
+	return clip
 }
 
 // emit_glyph_span pushes one line's glyphs (§4.1 Glyph_R8).
@@ -1676,7 +1694,7 @@ emit_glyph_span :: proc(cx: ^Context, b: ^Box, run: ^odui_shape.Shaped_Run, size
 				gx + g.ink_w,
 				gy + g.ink_h,
 			}
-			p.clip_rect = box_screen_clip(b)
+			p.clip_rect = text_content_clip(b)
 			p.uv_rect = uv
 			// Glyph_R8 stores straight linear color (§4.1). Syntax-highlighted
 			// glyphs carry their span's color, COLR layers their palette color.

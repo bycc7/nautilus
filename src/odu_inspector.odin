@@ -275,13 +275,31 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 		guide_color    = cx.theme.colors.on_primary
 	}
 
-	// A sequence row gets a chevron; children get a guide so the tree shape
-	// is legible without relying on indentation alone.
+	// A sequence row gets a clickable chevron; children get a guide so the tree
+	// shape is legible without relying on indentation alone.
 	indent := f32(14) * f32(r.depth)
 	if indent > 0 do insp_spacer(cx, indent)
+	chevron_clicked := false
 	if row_shows_disclosure(r) {
 		mark := (idx < len(snap.expanded) && snap.expanded[idx]) ? "▾" : "▸"
-		oui.text(cx, mark, {role = .Caption, color = mark_color})
+		chev_opts := odui_core.Box_Options{
+			label       = "insp-chev",
+			salt        = INSP_ID_BASE + 0x100000 + uintptr(i),
+			flags       = {.Clickable},
+			size_spec   = {odui_core.size_fixed(16), odui_core.size_fixed(24)},
+			align       = .Center,
+			justify     = .Center,
+			cursor      = .Pointer,
+		}
+		if chev := odui_core.push_box(cx, chev_opts); chev != nil {
+			chev_resp := oui.response_of(cx, chev.id)
+			oui.text(cx, mark, {role = .Caption, color = mark_color})
+			if chev_resp.clicked {
+				chevron_clicked = true
+				odu_send(g_start_ptr, Msg{kind = .Tag_Toggle_Row, row = idx})
+			}
+			odui_core.pop_box(cx)
+		}
 	} else if r.depth > 0 {
 		oui.text(cx, "└", {role = .Caption, color = guide_color})
 	}
@@ -303,7 +321,7 @@ odu_inspector_row :: proc(cx: ^oui.Context, snap: ^Inspector_Snapshot, i: int) {
 
 	// Every press reaches update as a Msg; update turns two presses on the
 	// same row within 500 ms into a copy.
-	if resp.clicked {
+	if resp.clicked && !chevron_clicked {
 		odu_send(g_start_ptr, Msg{kind = .Tag_Row_Click, row = idx})
 	}
 }

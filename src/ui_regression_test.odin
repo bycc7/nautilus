@@ -14,6 +14,9 @@ import "core:sync"
 
 import d "../vendor/dicom"
 import "core:testing"
+import odui_base "odui:base"
+import odui_core "odui:core"
+import odui_shape "odui:text/shape"
 
 @(test)
 zoom_only_delta_keeps_window_and_pan :: proc(t: ^testing.T) {
@@ -599,4 +602,238 @@ gray16_probe_display_matches_lut_map :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+@(test)
+success_toast_uses_67c23a_on_e1f3d8 :: proc(t: ^testing.T) {
+	app: odui_core.App
+	app.allocator = context.allocator
+	odui_core.entity_registry_init(&app.entities, context.allocator)
+	defer odui_core.entity_registry_destroy(&app.entities)
+
+	fs: odui_shape.Font_System
+	ok_fs := odui_shape.font_system_init(&fs, context.allocator)
+	testing.expect(t, ok_fs)
+	defer odui_shape.font_system_destroy(&fs)
+
+	backend := odui_core.Render_Backend{
+		glyph_uv = proc(_: rawptr, _: u16, _: u32, _: u16) -> ([4]f32, u8, bool) {
+			return {0, 0, 1, 1}, 0, true
+		},
+	}
+
+	open := true
+	win := odui_core.window_create(&app, 0, {640, 480}, 1.0, proc(cx: ^odui_core.Context, data: rawptr) {
+		flag := (^bool)(data)
+		_ = odui_core.push_box(cx, {size_spec = {odui_core.size_fixed(640), odui_core.size_fixed(480)}})
+		_ = odui_core.toast(cx, "Copied", flag, {top = true, success = true})
+		odui_core.pop_box(cx)
+	}, &open, &backend)
+	defer odui_core.window_destroy(&app, win)
+	app.font_system = &fs
+	odui_core.render_window_frame(&app, win, 0.016)
+
+	want_bg := odui_core.rgb(0xe1f3d8)
+	want_fg := odui_core.rgb(0x67c23a)
+	found_bg := false
+	found_fg := false
+	for i in 0 ..< win.debug_prim_count {
+		p := win.debug_prims[i]
+		if p.kind == .Solid_Or_Gradient {
+			if abs(f32(p.color_tl[0]) - want_bg[0]) < 0.01 &&
+			   abs(f32(p.color_tl[1]) - want_bg[1]) < 0.01 &&
+			   abs(f32(p.color_tl[2]) - want_bg[2]) < 0.01 &&
+			   abs(f32(p.color_tl[3]) - 1.0) < 0.01 {
+				found_bg = true
+			}
+		}
+		if p.kind == .Glyph_R8 {
+			if abs(f32(p.color_tl[0]) - want_fg[0]) < 0.01 &&
+			   abs(f32(p.color_tl[1]) - want_fg[1]) < 0.01 &&
+			   abs(f32(p.color_tl[2]) - want_fg[2]) < 0.01 {
+				found_fg = true
+			}
+		}
+	}
+	testing.expect(t, found_bg, "success toast background must be #e1f3d8")
+	testing.expect(t, found_fg, "success toast text must be #67c23a")
+}
+
+@(test)
+text_input_trailing_dip_clips_long_text :: proc(t: ^testing.T) {
+	app: odui_core.App
+	app.allocator = context.allocator
+	odui_core.entity_registry_init(&app.entities, context.allocator)
+	defer odui_core.entity_registry_destroy(&app.entities)
+
+	fs: odui_shape.Font_System
+	ok_fs := odui_shape.font_system_init(&fs, context.allocator)
+	testing.expect(t, ok_fs)
+	defer odui_shape.font_system_destroy(&fs)
+
+	backend := odui_core.Render_Backend{
+		glyph_uv = proc(_: rawptr, _: u16, _: u32, _: u16) -> ([4]f32, u8, bool) {
+			return {0, 0, 1, 1}, 0, true
+		},
+	}
+
+	win := odui_core.window_create(&app, 0, {400, 100}, 1.0, proc(cx: ^odui_core.Context, _: rawptr) {
+		_ = odui_core.push_box(cx, {size_spec = {odui_core.size_fixed(400), odui_core.size_fixed(100)}})
+		_ = odui_core.text_input(cx, "VeryLongQueryTextThatMustNeverRunUnderTheClearIcon", "q", 1, 160, "", false, "", false, 28, false, 22)
+		odui_core.pop_box(cx)
+	}, nil, &backend)
+	defer odui_core.window_destroy(&app, win)
+	app.font_system = &fs
+	odui_core.render_window_frame(&app, win, 0.016)
+
+	// Input rect is [0, 0, 160, 28]; right padding is 8 + 22 = 30 -> clip_rect[2] must be <= 130.
+	glyph_count := 0
+	for i in 0 ..< win.debug_prim_count {
+		p := win.debug_prims[i]
+		if p.kind == .Glyph_R8 {
+			glyph_count += 1
+			testing.expectf(t, p.clip_rect[2] <= 130.01, "glyph clip right = %v, want <= 130 (width 160 - pad 8 - trailing 22)", p.clip_rect[2])
+		}
+	}
+	testing.expect(t, glyph_count > 0, "expected glyphs from text_input")
+}
+
+@(test)
+theme_primary_matches_app_icon_rgb :: proc(t: ^testing.T) {
+	th := theme_odui_dark()
+	icon_hex := (u32(APP_ICON_RGB[0]) << 16) | (u32(APP_ICON_RGB[1]) << 8) | u32(APP_ICON_RGB[2])
+	want := odui_core.rgb(icon_hex)
+	testing.expect_value(t, th.colors.primary, want)
+	testing.expect_value(t, th.colors.selection[0], want[0])
+	testing.expect_value(t, th.colors.selection[1], want[1])
+	testing.expect_value(t, th.colors.selection[2], want[2])
+}
+
+@(test)
+visible_filtered_hides_children_when_parent_collapsed :: proc(t: ^testing.T) {
+	rows := []Tag_Row{
+		{tag = 0x00081111, vr = "SQ", is_sequence = true, parent = -1, depth = 0},
+		{tag = 0x00081150, vr = "UI", is_sequence = false, parent = 0, depth = 1},
+		{tag = 0x00100010, vr = "PN", is_sequence = false, parent = -1, depth = 0},
+	}
+	// Unfiltered view (all rows present): collapsed sequence hides its children.
+	vis_collapsed := visible_filtered(rows, []int{0, 1, 2}, []bool{false})
+	testing.expect_value(t, len(vis_collapsed), 2)
+	if len(vis_collapsed) == 2 {
+		testing.expect_value(t, vis_collapsed[0].row, 0)
+		testing.expect_value(t, vis_collapsed[1].row, 2)
+	}
+	// Expanded sequence shows its children directly under it.
+	vis_expanded := visible_filtered(rows, []int{0, 1, 2}, []bool{true})
+	testing.expect_value(t, len(vis_expanded), 3)
+	if len(vis_expanded) == 3 {
+		testing.expect_value(t, vis_expanded[0].row, 0)
+		testing.expect_value(t, vis_expanded[1].row, 1)
+		testing.expect_value(t, vis_expanded[2].row, 2)
+	}
+	// Search matching only the child still surfaces it even if parent is collapsed.
+	vis_orphan := visible_filtered(rows, []int{1}, []bool{false})
+	testing.expect_value(t, len(vis_orphan), 1)
+	if len(vis_orphan) == 1 {
+		testing.expect_value(t, vis_orphan[0].row, 1)
+	}
+	// Rapid Tag_Toggle_Row messages expand then collapse without double-click copy.
+	s: App_State
+	s.inspector.rows = make([]Tag_Row, len(rows))
+	for r, i in rows {
+		s.inspector.rows[i] = Tag_Row{
+			tag = r.tag, vr = strings.clone(r.vr),
+			keyword = strings.clone("Seq"), value = strings.clone(""),
+			is_sequence = r.is_sequence, parent = r.parent, depth = r.depth,
+		}
+	}
+	defer inspector_free_rows(&s)
+	s = update(s, Msg{kind = .Tag_Toggle_Row, row = 0})
+	testing.expect(t, len(s.inspector.expanded) > 0 && s.inspector.expanded[0], "first chevron click expands")
+	s = update(s, Msg{kind = .Tag_Toggle_Row, row = 0})
+	testing.expect(t, len(s.inspector.expanded) > 0 && !s.inspector.expanded[0], "second rapid chevron click collapses")
+	delete(s.inspector.expanded)
+	s.inspector.expanded = nil
+}
+
+@(test)
+focused_text_input_does_not_swallow_clear_button_click :: proc(t: ^testing.T) {
+	app: odui_core.App
+	app.allocator = context.allocator
+	odui_core.entity_registry_init(&app.entities, context.allocator)
+	defer odui_core.entity_registry_destroy(&app.entities)
+
+	State :: struct {
+		query:         string,
+		clear_clicked: bool,
+		clear_rect:    [4]f32,
+	}
+	st := State{query = "abc"}
+	view :: proc(cx: ^odui_core.Context, data: rawptr) {
+		s := (^State)(data)
+		row := odui_core.push_box(cx, {
+			layout_axis = .Horizontal,
+			size_spec   = {odui_core.size_fixed(200), odui_core.size_fixed(28)},
+			padding     = {4, 0, 4, 0},
+			align       = .Center,
+		})
+		if row != nil {
+			_ = odui_core.text_input(cx, s.query, "insp-search", 1, 192, "", false, "", false, 28, false, 22)
+			if s.query != "" {
+				clr := odui_core.push_box(cx, {
+					label        = "insp-search-clear",
+					salt         = 2,
+					flags        = {.Floating, .Clickable},
+					float_anchor = .Parent_Bottom_Right,
+					float_offset = {8, 2},
+					size_spec    = {odui_core.size_fixed(24), odui_core.size_fixed(24)},
+				})
+				if clr != nil {
+					r := odui_core.response_of(cx, clr.id)
+					s.clear_rect = r.rect_dip
+					if r.clicked {
+						s.clear_clicked = true
+						s.query = ""
+					}
+					odui_core.pop_box(cx)
+				}
+			}
+			odui_core.pop_box(cx)
+		}
+	}
+
+	win := odui_core.window_create(&app, 0, {200, 28}, 1.0, view, &st, nil)
+	defer odui_core.window_destroy(&app, win)
+
+	// Frame 1: build hit tree.
+	odui_core.render_window_frame(&app, win, 0.016)
+	// Click inside the text_input left side to give it focus.
+	down1: odui_base.Frame_Input_State
+	odui_base.input_mouse_move(&down1, {20, 14})
+	odui_base.input_mouse_event(&down1, {button = .Left, down = true, pos = {20, 14}})
+	win.pending_input = down1
+	odui_core.render_window_frame(&app, win, 0.016)
+	up1: odui_base.Frame_Input_State
+	odui_base.input_mouse_move(&up1, {20, 14})
+	odui_base.input_mouse_event(&up1, {button = .Left, down = false, pos = {20, 14}})
+	win.pending_input = up1
+	odui_core.render_window_frame(&app, win, 0.016)
+	testing.expect(t, win.focus_id != 0, "text_input should hold focus before clear click")
+
+	// Click the center of the floating clear button while text_input is focused.
+	cx_pt := (st.clear_rect[0] + st.clear_rect[2]) * 0.5
+	cy_pt := (st.clear_rect[1] + st.clear_rect[3]) * 0.5
+	down2: odui_base.Frame_Input_State
+	odui_base.input_mouse_move(&down2, {cx_pt, cy_pt})
+	odui_base.input_mouse_event(&down2, {button = .Left, down = true, pos = {cx_pt, cy_pt}})
+	win.pending_input = down2
+	odui_core.render_window_frame(&app, win, 0.016)
+	up2: odui_base.Frame_Input_State
+	odui_base.input_mouse_move(&up2, {cx_pt, cy_pt})
+	odui_base.input_mouse_event(&up2, {button = .Left, down = false, pos = {cx_pt, cy_pt}})
+	win.pending_input = up2
+	odui_core.render_window_frame(&app, win, 0.016)
+
+	testing.expect(t, st.clear_clicked, "clear button click must fire even while text_input is focused")
+	testing.expect_value(t, st.query, "")
 }

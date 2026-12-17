@@ -47,6 +47,7 @@ Msg_Kind :: enum u8 {
 	Toggle_Sidebar,
 	Inspector_Query,
 	Tag_Row_Click,
+	Tag_Toggle_Row,
 	Set_Inspector_Tab,
 	Handle_Drop,
 	Toggle_Cine,
@@ -590,6 +591,23 @@ update :: proc(s: App_State, m: Msg) -> App_State {
 				ns.inspector.toast_open = false
 			}
 			ns.inspector.tag_last_ms = now_ms
+		}
+
+	case .Tag_Toggle_Row:
+		// Direct chevron click toggles a sequence row immediately without
+		// triggering double-click copy on rapid expand/collapse clicks.
+		if m.row >= 0 && m.row < len(ns.inspector.rows) {
+			r := ns.inspector.rows[m.row]
+			if r.is_sequence {
+				if len(ns.inspector.expanded) <= m.row {
+					resize(&ns.inspector.expanded, m.row + 1)
+				}
+				if m.row < len(ns.inspector.expanded) {
+					ns.inspector.expanded[m.row] = !ns.inspector.expanded[m.row]
+				}
+			}
+			ns.inspector.selected_row = m.row
+			ns.inspector.tag_last_row = -1
 		}
 
 	case .Inspector_Query:
